@@ -1,0 +1,60 @@
+# Release completo al pushear un tag vX.Y.Z:
+#   1. Verifica que el tag coincide con class_assistant/_version.py.
+#   2. Tests + lint.
+#   3. build_all.ps1: runtime embebido + instalador Inno + zip de app + manifest.
+#   4. Publica los 3 assets como release del repo PUBLICO de solo-releases
+#      (<owner>/class-assistant-releases), que es el que consulta el updater.
+#
+# Requiere el secret RELEASES_TOKEN: un fine-grained PAT con permiso
+# "Contents: write" SOLO sobre el repo class-assistant-releases.
+#
+# Duracion esperada: 15-40 min (descarga de torch + compresion LZMA de ~1 GB).
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+jobs:
+  build-and-release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+
+      - name: Verificar que el tag coincide con _version.py
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}".TrimStart("v")
+          $ver = (Select-String -Path class_assistant\_version.py -Pattern '__version__\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
+          if ($tag -ne $ver) { throw "El tag v$tag no coincide con __version__ = $ver" }
+
+      - name: Instalar dependencias
+        run: uv sync --frozen
+
+      - name: Lint + tests
+        run: |
+          uv run ruff check .
+          uv run pytest -q
+
+      - name: Instalar Inno Setup
+        run: choco install innosetup -y --no-progress
+
+      - name: Build completo (runtime + instalador + zip + manifest)
+        shell: pwsh
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File packaging\build_all.ps1
+
+      - name: Publicar release en el repo publico
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+        run: |
+          $out = Join-Path $env:LOCALAPPDATA "class-assistant-build\out"
+          gh release create "${{ github.ref_name }}" `
+            --repo "${{ github.repository_owner }}/class-assistant-releases" `
+            --title "Asistente de clase ${{ github.ref_name }}" `
+            --generate-notes `
+            "$out\ClassAssistant-Setup-*.exe" "$out\app-*.zip" "$out\manifest.json"

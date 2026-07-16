@@ -42,17 +42,25 @@ proactivo con LLM, lectura de diapositivas en pantalla (OCR), reintentos de red.
 - Windows 11, Python 3.12 (recomendado vía `uv`).
 - GPU NVIDIA opcional (acelera la transcripción local).
 
-## Instalación y ejecución
+## Instalación (usuarios)
+
+Descarga `ClassAssistant-Setup-<versión>.exe` desde el repositorio de releases y
+ejecútalo (no requiere permisos de administrador). La app se actualiza sola: al
+detectar una versión nueva la descarga en segundo plano y se aplica al reiniciar.
+Tus datos (configuración, sesiones) viven en `%APPDATA%\ClassAssistant` y
+sobreviven a actualizaciones y reinstalaciones.
+
+## Desarrollo: instalación y ejecución
 
 > ⚠️ **El entorno virtual NO debe vivir dentro de OneDrive.** Contiene ~2 GB de DLLs
 > nativas (torch, ctranslate2); OneDrive interfiere con su carga y desperdicia sincronización.
 > Por eso el venv va en una ruta local: `C:\Users\<tú>\.venvs\class-assistant`.
 
 ```powershell
-# Crear el entorno FUERA de OneDrive e instalar todo:
-uv venv "C:\Users\maico\.venvs\class-assistant" --python 3.12
-uv pip install --python "C:\Users\maico\.venvs\class-assistant\Scripts\python.exe" `
-    -r "C:\Users\maico\OneDrive\Documentos\Claude\class-assistant\requirements.txt"
+# Crear el entorno FUERA de OneDrive e instalar todo (desde la carpeta del proyecto):
+uv venv "C:\Users\<tú>\.venvs\class-assistant" --python 3.12
+uv pip install --python "C:\Users\<tú>\.venvs\class-assistant\Scripts\python.exe" `
+    -r requirements.txt
 ```
 
 Ejecutar (desde la carpeta del proyecto):
@@ -61,12 +69,51 @@ Ejecutar (desde la carpeta del proyecto):
 .\run.ps1
 ```
 
-`run.ps1` lanza la app con ese entorno. El icono aparece en la bandeja del sistema;
-**Ctrl+Shift+A** muestra/oculta la ventana.
+`run.ps1` lanza `python -m class_assistant` con ese entorno. El icono aparece en la
+bandeja del sistema; **Ctrl+Shift+A** muestra/oculta la ventana.
 
-> **Nota técnica (Windows):** `main.py` precarga el stack nativo (torch/ctranslate2/
-> onnxruntime) **antes** de importar PyQt5. Si se importa Qt primero, la carga de esas
-> DLLs falla con `WinError 1114`. No cambies ese orden.
+> **Nota técnica (Windows):** `class_assistant/main.py` precarga el stack nativo
+> (torch/ctranslate2/onnxruntime) **antes** de importar PyQt5. Si se importa Qt primero,
+> la carga de esas DLLs falla con `WinError 1114`. No cambies ese orden.
+
+## Estructura del código
+
+```
+class_assistant/          el paquete de la app
+  main.py                 arranque: preload nativo, bandeja, hotkey, updater
+  controller.py           AppController: orquesta UI ↔ audio/STT/LLM
+  workers.py              workers QThread (transcripción, respuestas, resumen…)
+  updater.py              actualización automática vía GitHub Releases
+  settings.py             persistencia en %APPDATA% (claves API cifradas con DPAPI)
+  audio_capture.py, vad.py, transcriber.py            pipeline de audio → texto
+  llm_client.py, assistant.py                          acceso a LLMs (sin SDKs)
+  session_store.py, course_context.py                  sesiones y material del curso
+  ui/                     interfaz PyQt5
+    overlay.py            ventana flotante principal
+    dialogs.py            curso, sesiones, resumen
+    settings_dialog.py    configuración
+    widgets.py, theme.py, icons.py
+packaging/                instalador y runtime embebido
+  build_runtime.py        CPython embeddable + dependencias (torch CPU)
+  launcher.py             arranca la versión más nueva instalada en app\<v>\
+  installer.iss           Inno Setup (per-user, sin UAC)
+  build_all.ps1           build completo: runtime + instalador + zip + manifest
+tests/                    pytest, sin GPU ni red
+```
+
+## Releases (mantenedor)
+
+1. Sube la versión en `class_assistant/_version.py`.
+2. `git tag vX.Y.Z && git push --tags`.
+3. GitHub Actions (`release.yml`) corre tests, construye el instalador y publica
+   `Setup.exe` + `app-<v>.zip` + `manifest.json` en el repo público
+   `class-assistant-releases`. Las instalaciones lo detectan solas (checkbox
+   "Buscar actualizaciones" en Configuración; repo en el setting `update_repo`).
+   Si solo cambió código, el update pesa KB; si cambiaron dependencias
+   (`RUNTIME_VERSION` distinto), el updater baja el instalador completo.
+
+Build local: `powershell -File packaging\build_all.ps1` (requiere Inno Setup 6;
+construye fuera de OneDrive, en `%LOCALAPPDATA%\class-assistant-build`).
 
 ## Configuración del LLM
 
@@ -74,8 +121,9 @@ Tienes dos formas de configurarlo:
 
 - **Desde la app (recomendado):** botón **⚙ Configuración** en la barra superior —
   proveedor, clave, modelos, dispositivos de audio y transcripción local/nube.
-- **Editando el JSON:** el archivo `class_assistant_settings.json` (junto a `main.py`)
-  **se crea solo** la primera vez que ejecutas la app. Ábrelo y pon tu proveedor + clave:
+- **Editando el JSON:** el archivo `%APPDATA%\ClassAssistant\class_assistant_settings.json`
+  **se crea solo** la primera vez que ejecutas la app. Ábrelo y pon tu proveedor + clave
+  (al guardar desde la app, las claves se cifran con DPAPI, ligadas a tu usuario de Windows):
 
 | Campo | Para qué |
 |---|---|
@@ -117,9 +165,11 @@ local, no sale nunca.
 ## Desarrollo / tests
 
 La lógica pura (limpieza de transcripción, detección, buffer, sesiones, markdown, cliente
-LLM) tiene tests con `pytest` (sin GPU ni red):
+LLM, migración de settings, updater) tiene tests con `pytest` (sin GPU ni red):
 
 ```powershell
-uv pip install --python "C:\Users\maico\.venvs\class-assistant\Scripts\python.exe" -r requirements-dev.txt
-"C:\Users\maico\.venvs\class-assistant\Scripts\python.exe" -m pytest
+uv run pytest      # usa el entorno del proyecto (uv sync) y pyproject.toml
+uv run ruff check .
 ```
+
+En CI (`.github/workflows/ci.yml`) corren en cada push.
