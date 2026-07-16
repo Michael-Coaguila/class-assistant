@@ -180,6 +180,11 @@ _DEFAULTS = {
     "course_folder": "",    # curso/carpeta que agrupa las clases, p. ej. "Redes de Computadoras"
     "course_topic": "",     # tema de LA CLASE, p. ej. "Subnetting y VLSM"
     "course_terms": "",     # términos técnicos separados por comas (sesgan el STT)
+
+    # Actualizaciones automáticas (solo app instalada; en desarrollo se desactiva solo)
+    "update_check_enabled": True,
+    "update_repo": "",        # repo público de releases, p. ej. "usuario/class-assistant-releases"
+    "update_last_check": 0,   # epoch del último check (throttle de 24 h)
 }
 
 _OPACITY_MIN, _OPACITY_MAX = 0.30, 1.0

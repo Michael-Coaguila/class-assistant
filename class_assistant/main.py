@@ -46,7 +46,7 @@ def _preload_native_libs():
 
 _preload_native_libs()
 
-from PyQt5.QtCore import QObject, Qt, pyqtSignal
+from PyQt5.QtCore import QObject, Qt, QTimer, pyqtSignal
 from PyQt5.QtGui import QColor, QIcon, QPainter, QPixmap
 from PyQt5.QtNetwork import QLocalServer, QLocalSocket
 from PyQt5.QtWidgets import QAction, QApplication, QMenu, QSystemTrayIcon
@@ -153,6 +153,55 @@ class GlobalHotkeyListener(QObject):
         return has_ctrl and has_shift and has_a
 
 
+class UpdateNotifier(QObject):
+    """Consulta GitHub Releases en un hilo y avisa por señal (hilo de Qt).
+
+    Actualización de app (runtime igual): se descarga y deja lista aquí mismo;
+    se activa en el siguiente arranque. Cambio de runtime: solo se notifica,
+    la descarga del instalador ocurre cuando el usuario lo pide (es ~1 GB).
+    """
+
+    update_ready = pyqtSignal(str)     # versión ya staged para el próximo arranque
+    runtime_update = pyqtSignal(dict)  # info de una release que requiere instalador
+    installer_ready = pyqtSignal(str)  # ruta del instalador completo ya verificado
+
+    def __init__(self, settings):
+        super().__init__()
+        self._settings = settings
+
+    def start(self):
+        self._spawn(self._run)
+
+    def download_installer(self, info):
+        self._spawn(lambda: self._download(info))
+
+    def _spawn(self, fn):
+        import threading
+
+        def _safe():
+            try:
+                fn()
+            except Exception:  # noqa: BLE001  — el updater jamás tumba la app
+                _log.exception("updater: fallo inesperado")
+        threading.Thread(target=_safe, name="updater", daemon=True).start()
+
+    def _run(self):
+        from class_assistant import updater
+        info = updater.check_for_update(self._settings)
+        if not info:
+            return
+        if info["runtime_changed"]:
+            self.runtime_update.emit(info)
+        elif updater.stage_app_update(info):
+            self.update_ready.emit(info["version"])
+
+    def _download(self, info):
+        from class_assistant import updater
+        path = updater.download_installer(info)
+        if path:
+            self.installer_ready.emit(path)
+
+
 class TrayApp:
     def __init__(self, app: QApplication):
         self._app = app
@@ -172,6 +221,15 @@ class TrayApp:
         if PYNPUT_AVAILABLE:
             self._hotkey_listener = GlobalHotkeyListener(self._toggle_overlay)
             self._hotkey_listener.start()
+
+        # Chequeo de actualizaciones, 10 s después de arrancar (no compite con
+        # la carga de la app; en modo desarrollo el updater se desactiva solo).
+        self._updater = UpdateNotifier(self._settings)
+        self._updater.update_ready.connect(self._on_update_ready)
+        self._updater.runtime_update.connect(self._on_runtime_update)
+        self._updater.installer_ready.connect(self._on_installer_ready)
+        self._pending_runtime_update = None
+        QTimer.singleShot(10_000, self._updater.start)
 
     def _build_tray_menu(self):
         menu = QMenu()
@@ -207,6 +265,45 @@ class TrayApp:
         self._overlay.show()
         self._overlay.activateWindow()
         self._overlay.raise_()
+
+    # ── Actualizaciones ─────────────────────────────────────────────────────────
+    def _on_update_ready(self, version: str):
+        self._tray.showMessage(
+            "Asistente de clase",
+            f"Actualización v{version} lista: se aplicará la próxima vez que abras la app.",
+            QSystemTrayIcon.Information, 10_000)
+
+    def _on_runtime_update(self, info: dict):
+        """La release nueva cambió dependencias: hace falta el instalador completo."""
+        self._pending_runtime_update = info
+        act = QAction(f"⬇  Instalar actualización v{info['version']}…", self._app)
+        act.triggered.connect(self._install_runtime_update)
+        menu = self._tray.contextMenu()
+        menu.insertAction(menu.actions()[0], act)
+        self._tray.showMessage(
+            "Asistente de clase",
+            f"Hay una versión nueva (v{info['version']}) que requiere reinstalar. "
+            "Instálala desde el menú de la bandeja.",
+            QSystemTrayIcon.Information, 10_000)
+
+    def _install_runtime_update(self):
+        """Descarga el instalador (verificado por sha256); al terminar, la señal
+        installer_ready cierra la app y lo lanza."""
+        info = self._pending_runtime_update
+        if not info:
+            return
+        self._tray.showMessage("Asistente de clase",
+                               "Descargando la actualización… se instalará al cerrar.",
+                               QSystemTrayIcon.Information, 8_000)
+        self._updater.download_installer(info)
+
+    def _on_installer_ready(self, path: str):
+        def _launch():
+            import subprocess
+            subprocess.Popen([path, "/SILENT", "/CURRENTUSER", "/NORESTART"],
+                             creationflags=subprocess.DETACHED_PROCESS)
+        self._app.aboutToQuit.connect(_launch)
+        self._quit()
 
     def _quit(self):
         if self._hotkey_listener is not None:

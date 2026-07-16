@@ -4,6 +4,7 @@ import logging
 
 from PyQt5.QtCore import Qt
 from PyQt5.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QHBoxLayout,
     QLabel,
@@ -196,6 +197,16 @@ class SettingsDialog(_DarkDialog):
         v.addWidget(self._cap("URL base (solo OpenAI-compatible)"))
         v.addWidget(self._vis_url)
 
+        # ── Actualizaciones ──
+        v.addWidget(self._section("🔄  Actualizaciones"))
+        self._update_check = QCheckBox("Buscar actualizaciones automáticamente")
+        self._update_check.setChecked(bool(settings.get("update_check_enabled", True)))
+        self._update_check.setStyleSheet("QCheckBox { color: #cdd6e0; font-size: 12px; }")
+        v.addWidget(self._update_check)
+        v.addWidget(self._cap(
+            "Al detectar una versión nueva se descarga en segundo plano y se aplica "
+            "al reiniciar la app. Solo afecta a la app instalada (no al modo desarrollo)."))
+
         outer.addWidget(self._wrap_scroll(content), 1)
 
         # ── Botones (siempre visibles, fuera del área desplazable) ──
@@ -311,6 +322,7 @@ class SettingsDialog(_DarkDialog):
         s.set("vision_api_key", self._vis_key.text().strip())
         s.set("vision_model", self._vis_model.text().strip() or "gemini-2.5-flash")
         s.set("vision_base_url", self._vis_url.text().strip())
+        s.set("update_check_enabled", self._update_check.isChecked())
         self.accept()
 
 
