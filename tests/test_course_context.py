@@ -1,6 +1,6 @@
 """Tests de las salidas de STT de CourseContext: hotwords (sin eco) y echo_phrases."""
 
-from course_context import CourseContext
+from class_assistant.course_context import CourseContext
 
 
 def _ctx(folder="", topic="", terms=""):

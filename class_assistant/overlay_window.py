@@ -43,12 +43,12 @@ from PyQt5.QtWidgets import (
     QWidgetAction,
 )
 
-import session_store
-from icons import icon, spin
+from class_assistant import session_store
+from class_assistant.icons import icon, spin
 
 # Texto puro (escapado HTML + markdown mínimo) vive aparte para poder probarlo sin Qt.
-from text_format import esc as _esc
-from text_format import md_to_html as _md_to_html
+from class_assistant.text_format import esc as _esc
+from class_assistant.text_format import md_to_html as _md_to_html
 
 _log = logging.getLogger(__name__)
 
@@ -2041,7 +2041,7 @@ class AssistantOverlay(QWidget):
     # ── Configuración (dispositivos · STT local/nube · LLM) ──────────────────────
     def _open_settings(self):
         try:
-            import audio_capture
+            from class_assistant import audio_capture
             outputs = audio_capture.AudioCapture.list_output_loopback_devices()
             inputs = audio_capture.AudioCapture.list_input_devices()
         except Exception as e:  # noqa: BLE001

@@ -44,8 +44,10 @@ def _log_path() -> str:
 
 
 def _legacy_dir() -> str:
-    """Ubicación histórica de los datos: junto al código fuente."""
-    return os.path.dirname(os.path.abspath(__file__))
+    """Ubicación histórica de los datos: la raíz del proyecto (cuando el código
+    era plano, los JSON vivían junto a los .py; ahora este archivo está un nivel
+    más adentro, en el paquete)."""
+    return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def migrate_legacy_data() -> None:

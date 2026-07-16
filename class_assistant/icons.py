@@ -2,7 +2,7 @@
 icons.py — Iconos vectoriales (qtawesome) con el color del tema oscuro.
 
 Uso:
-    from icons import icon
+    from class_assistant.icons import icon
     btn.setIcon(icon("fa5s.microphone"))            # color del tema
     btn.setIcon(icon("fa5s.paper-plane", "#ffffff"))  # color concreto
 

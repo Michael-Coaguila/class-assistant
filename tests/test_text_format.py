@@ -1,6 +1,6 @@
 """Tests del render de markdown mínimo y el escapado HTML (text_format.py)."""
 
-from text_format import esc, md_to_html
+from class_assistant.text_format import esc, md_to_html
 
 
 def test_esc_escapes_html_metacharacters():
@@ -40,7 +40,7 @@ def test_empty_and_none_safe():
 
 # ── Markdown enriquecido: tablas, bloques de código, citas, casillas, paletas ────
 def test_md_table_renders_html_table_with_header():
-    from text_format import md_to_html
+    from class_assistant.text_format import md_to_html
     h = md_to_html("| Concepto | Definición |\n|---|---|\n| SLA | Acuerdo de nivel |")
     assert "<table" in h and "<th" in h and "<td>" in h
     assert "SLA" in h and "Acuerdo de nivel" in h
@@ -48,7 +48,7 @@ def test_md_table_renders_html_table_with_header():
 
 
 def test_md_fenced_code_block_is_literal_and_mono():
-    from text_format import md_to_html
+    from class_assistant.text_format import md_to_html
     h = md_to_html("```\nE = m*c**2\n# esto no es titulo\n```")
     assert "<code" in h
     assert "E = m*c**2" in h
@@ -56,7 +56,7 @@ def test_md_fenced_code_block_is_literal_and_mono():
 
 
 def test_md_blockquote_becomes_highlight_box():
-    from text_format import md_to_html
+    from class_assistant.text_format import md_to_html
     h = md_to_html("> La derivada es la pendiente")
     assert "La derivada es la pendiente" in h
     assert "<table" in h and "<i" in h   # caja con cursiva
@@ -64,13 +64,13 @@ def test_md_blockquote_becomes_highlight_box():
 
 
 def test_md_checkboxes():
-    from text_format import md_to_html
+    from class_assistant.text_format import md_to_html
     h = md_to_html("- [ ] leer capítulo 3\n- [x] entregar tarea")
     assert "☐ leer capítulo 3" in h and "☑ entregar tarea" in h
 
 
 def test_md_print_palette_uses_light_colors():
-    from text_format import md_to_html
+    from class_assistant.text_format import md_to_html
     dark = md_to_html("`x`\n> cita", palette="dark")
     light = md_to_html("`x`\n> cita", palette="print")
     assert "#1b1f28" in dark and "#1b1f28" not in light
@@ -78,6 +78,6 @@ def test_md_print_palette_uses_light_colors():
 
 
 def test_md_unclosed_code_block_does_not_crash():
-    from text_format import md_to_html
+    from class_assistant.text_format import md_to_html
     h = md_to_html("```\nsin cierre")
     assert "sin cierre" in h

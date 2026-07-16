@@ -2,8 +2,15 @@
 
 import os
 
-import session_store
-from session_store import SessionStore, delete_session, export_markdown, list_sessions, read_session, transcript_text
+from class_assistant import session_store
+from class_assistant.session_store import (
+    SessionStore,
+    delete_session,
+    export_markdown,
+    list_sessions,
+    read_session,
+    transcript_text,
+)
 
 
 def test_lazy_open_only_on_first_record(tmp_path):
@@ -103,7 +110,7 @@ def test_start_twice_same_second_uses_distinct_files(tmp_path):
 
 # ── Carpetas por curso + slug + frontmatter de Obsidian ─────────────────────────
 def test_slugify_ascii_no_spaces():
-    from session_store import slugify
+    from class_assistant.session_store import slugify
     assert slugify("Redes de Computadoras") == "Redes-de-Computadoras"
     assert slugify("Programación I: Árboles") == "Programacion-I-Arboles"
     assert slugify("  ") == ""
@@ -134,7 +141,7 @@ def test_list_sessions_flat_old_session_has_empty_course(tmp_path):
 
 
 def test_obsidian_frontmatter_nested_tags():
-    from session_store import obsidian_frontmatter
+    from class_assistant.session_store import obsidian_frontmatter
     fm = obsidian_frontmatter("Redes de Computadoras", "Subnetting", "2026-07-07")
     assert fm.startswith("---\n")
     assert "  - clase" in fm
@@ -146,7 +153,7 @@ def test_obsidian_frontmatter_nested_tags():
 
 
 def test_obsidian_frontmatter_without_course_only_clase_tag():
-    from session_store import obsidian_frontmatter
+    from class_assistant.session_store import obsidian_frontmatter
     fm = obsidian_frontmatter("", "", "2026-07-07")
     assert "  - clase" in fm and "curso/" not in fm
     assert "curso:" not in fm and "tema:" not in fm
@@ -167,7 +174,7 @@ def test_export_markdown_includes_frontmatter(tmp_path):
 
 # ── Casos límite de slugify/frontmatter (revisión adversarial) ──────────────────
 def test_slugify_non_ascii_gets_deterministic_fallback():
-    from session_store import slugify
+    from class_assistant.session_store import slugify
     a = slugify("日本語")
     b = slugify("日本語")
     assert a and a == b and a.startswith("id-")      # no vacío, determinista
@@ -187,14 +194,14 @@ def test_start_non_ascii_course_still_creates_subfolder(tmp_path):
 
 
 def test_obsidian_frontmatter_no_empty_tag_segments():
-    from session_store import obsidian_frontmatter
+    from class_assistant.session_store import obsidian_frontmatter
     fm = obsidian_frontmatter("日本語", "レッスン", "2026-07-07")
     assert "curso//" not in fm and "  - curso/\n" not in fm
     assert "  - clase" in fm
 
 
 def test_obsidian_frontmatter_escapes_quotes_and_backslash():
-    from session_store import obsidian_frontmatter
+    from class_assistant.session_store import obsidian_frontmatter
     q, bs = chr(34), chr(92)                       # " y \  (sin ambigüedad de escapes)
     course = "Redes " + q + "avanzadas" + q        # Redes "avanzadas"
     topic = "C" + bs + "ruta"                      # C\ruta  (un backslash)

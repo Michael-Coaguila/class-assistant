@@ -1,6 +1,6 @@
 """Tests de la detección heurística de preguntas/conceptos (detector.py)."""
 
-from detector import classify_segment
+from class_assistant.detector import classify_segment
 
 
 def test_question_by_punctuation():

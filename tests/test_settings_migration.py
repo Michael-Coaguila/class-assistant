@@ -9,7 +9,7 @@ import os
 
 import pytest
 
-import settings as mod
+import class_assistant.settings as mod
 
 
 @pytest.fixture()

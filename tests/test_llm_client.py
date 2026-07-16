@@ -4,7 +4,7 @@ Se prueban los constructores de payload y la lógica de configuración/modelo, q
 tocan la red. Las llamadas HTTP (`_post`) no se ejercitan aquí.
 """
 
-from llm_client import LLMClient
+from class_assistant.llm_client import LLMClient
 
 
 def _client(**over):
@@ -105,7 +105,7 @@ def test_gemini_contents_multimodal_uses_inline_data():
 
 
 def test_complete_propagates_per_call_timeout(monkeypatch):
-    import llm_client as mod
+    import class_assistant.llm_client as mod
     seen = {}
 
     def fake_post(url, headers, payload, timeout, stream=False):
@@ -141,7 +141,7 @@ def test_gemini_text_concatenates_all_parts():
 
 
 def test_gemini_complete_max_tokens_raises_clear_error(monkeypatch):
-    import llm_client as mod
+    import class_assistant.llm_client as mod
     monkeypatch.setattr(mod, "_post", lambda *a, **k: {
         "candidates": [{"finishReason": "MAX_TOKENS", "content": {"role": "model"}}]})
     c = _client(provider="gemini")
@@ -153,7 +153,7 @@ def test_gemini_complete_max_tokens_raises_clear_error(monkeypatch):
 
 
 def test_gemini_complete_returns_joined_text(monkeypatch):
-    import llm_client as mod
+    import class_assistant.llm_client as mod
     monkeypatch.setattr(mod, "_post", lambda *a, **k: {
         "candidates": [{"content": {"parts": [{"text": "A"}, {"text": "B"}]}}]})
     c = _client(provider="gemini")
@@ -165,7 +165,7 @@ def test_post_translates_429(monkeypatch):
     import io
     import urllib.error
 
-    import llm_client as mod
+    import class_assistant.llm_client as mod
 
     def boom(req, timeout=None):
         raise urllib.error.HTTPError("http://x/y", 429, "Too Many", {}, io.BytesIO(b"quota"))

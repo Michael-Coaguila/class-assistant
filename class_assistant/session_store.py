@@ -25,7 +25,7 @@ import re
 import unicodedata
 from datetime import datetime
 
-from settings import _data_path
+from class_assistant.settings import _data_path
 
 _log = logging.getLogger(__name__)
 

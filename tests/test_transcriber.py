@@ -9,7 +9,7 @@ import urllib.error
 
 import pytest
 
-import transcriber
+from class_assistant import transcriber
 
 
 # ── Local: hotwords en lugar de initial_prompt (fix del eco del tema) ────────────

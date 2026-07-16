@@ -5,7 +5,7 @@ Tutor privado de escritorio que escucha tu clase virtual en Chrome y te ayuda en
 Ventana flotante en la bandeja del sistema; Ctrl+Shift+A muestra/oculta.
 
 Uso:
-    python main.py
+    python -m class_assistant
 
 Dependencias (Fase 0):
     pip install PyQt5 pywin32 pynput
@@ -40,7 +40,7 @@ def _preload_native_libs():
         print("[ADVERTENCIA] Faltan librerías nativas:", ", ".join(missing))
         print("              Parece que NO estás usando el entorno correcto del proyecto.")
         print("              Lanza la app con run.bat (o run.ps1), o ejecuta directamente:")
-        print(r'                "C:\Users\maico\.venvs\class-assistant\Scripts\python.exe" main.py')
+        print(r'                <python-del-venv> -m class_assistant')
         print("              Python actual:", sys.executable)
 
 
@@ -51,9 +51,9 @@ from PyQt5.QtGui import QColor, QIcon, QPainter, QPixmap
 from PyQt5.QtNetwork import QLocalServer, QLocalSocket
 from PyQt5.QtWidgets import QAction, QApplication, QMenu, QSystemTrayIcon
 
-from controller import AppController
-from overlay_window import AssistantOverlay
-from settings import Settings, _log_path, migrate_legacy_data
+from class_assistant.controller import AppController
+from class_assistant.overlay_window import AssistantOverlay
+from class_assistant.settings import Settings, _log_path, migrate_legacy_data
 
 # Una sola instancia (igual que macro-quick-access)
 _SINGLETON_NAME = "ClassAssistant_singleton_v1"

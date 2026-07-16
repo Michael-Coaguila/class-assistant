@@ -8,5 +8,7 @@ if not exist "%VENV_PY%" (
   pause
   exit /b 1
 )
-"%VENV_PY%" "%~dp0main.py"
+pushd "%~dp0"
+"%VENV_PY%" -m class_assistant
+popd
 if errorlevel 1 pause

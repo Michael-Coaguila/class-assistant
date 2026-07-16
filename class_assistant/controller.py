@@ -19,13 +19,10 @@ import time
 
 from PyQt5.QtCore import QCoreApplication, QObject, QThread, pyqtSignal
 
-import course_context
-import detector
-import session_store
-import transcript_filter
-from assistant import Assistant
-from llm_client import AIError, LLMClient
-from transcript_buffer import TranscriptBuffer
+from class_assistant import course_context, detector, session_store, transcript_filter
+from class_assistant.assistant import Assistant
+from class_assistant.llm_client import AIError, LLMClient
+from class_assistant.transcript_buffer import TranscriptBuffer
 
 _log = logging.getLogger(__name__)
 
@@ -89,9 +86,8 @@ class TranscribeWorker(QObject):
         try:
             import numpy as np
 
-            import audio_capture  # imports perezosos (cargan torch/whisper)
-            import transcriber
-            import vad
+            # imports perezosos (cargan torch/whisper)
+            from class_assistant import audio_capture, transcriber, vad
 
             self._capture = audio_capture.AudioCapture(
                 device_index=(self._settings.get("audio_device_index")
@@ -680,7 +676,7 @@ class AppController:
                 "(DeepSeek no acepta imágenes; Google Gemini tiene nivel gratuito).", "warn")
             return
         try:
-            import slide_utils
+            from class_assistant import slide_utils
             image = slide_utils.qimage_to_jpeg_b64(pix.toImage())
         except Exception as e:  # noqa: BLE001
             self._overlay.show_toast(f"No se pudo procesar la captura: {e}")

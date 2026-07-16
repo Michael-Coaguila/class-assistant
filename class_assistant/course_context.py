@@ -22,7 +22,7 @@ import logging
 import os
 import threading
 
-from settings import _data_path
+from class_assistant.settings import _data_path
 
 _log = logging.getLogger(__name__)
 

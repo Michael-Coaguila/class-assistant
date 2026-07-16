@@ -9,4 +9,9 @@ if (-not (Test-Path $venvPython)) {
     Write-Error "No se encontró el entorno en $venvPython. Crea el venv como indica el README."
     exit 1
 }
-& $venvPython (Join-Path $here "main.py")
+Push-Location $here
+try {
+    & $venvPython -m class_assistant
+} finally {
+    Pop-Location
+}

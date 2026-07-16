@@ -4,7 +4,7 @@ No se llama al LLM: se pasa `llm_client=None` y se prueban solo las piezas puras
 (_build_messages, _parse_terms), que no tocan la red.
 """
 
-from assistant import Assistant
+from class_assistant.assistant import Assistant
 
 
 def _mk():

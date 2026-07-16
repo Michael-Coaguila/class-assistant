@@ -2,7 +2,7 @@
 
 import time
 
-from transcript_buffer import TranscriptBuffer
+from class_assistant.transcript_buffer import TranscriptBuffer
 
 
 def test_add_and_recent_text_labels_speaker():
