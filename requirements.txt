@@ -1,0 +1,28 @@
+# ── Núcleo de la app (Fase 0: UI + integración con el sistema) ──────────────
+PyQt5>=5.15
+pywin32>=306          # hwnd / endurecimiento de foco Win32, bandeja
+pynput>=1.7.6         # hotkey global (Ctrl+Shift+A)
+qtawesome>=1.3        # iconos vectoriales (Material/FontAwesome) para la UI
+
+# ── Captura de audio + VAD + STT local (Fase 1) ─────────────────────────────
+PyAudioWPatch>=0.2.12   # WASAPI loopback de la salida del sistema
+numpy>=1.24
+scipy>=1.10             # remuestreo 48k→16k
+soundfile>=0.12
+silero-vad>=5.1         # detección de actividad de voz
+faster-whisper>=1.0     # transcripción local (CTranslate2, CUDA/CPU)
+
+# ── Material del curso: extracción de documentos (Fase 4) ───────────────────
+pypdf>=4.0          # extraer texto de PDF
+python-docx>=1.1    # extraer texto de Word (.docx)
+
+# ── LLM (opcional) ──────────────────────────────────────────────────────────
+# El cliente usa urllib y funciona sin SDK. Instalar solo si se quiere streaming
+# nativo de un proveedor concreto:
+# anthropic>=0.40
+# openai>=1.50
+# google-genai>=0.3
+
+# ── STT en la nube (Fase 5, opcional) ───────────────────────────────────────
+# deepgram-sdk>=3.0
+# assemblyai>=0.30

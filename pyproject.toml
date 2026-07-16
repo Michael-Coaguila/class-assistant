@@ -1,0 +1,70 @@
+[project]
+name = "class-assistant"
+version = "0.9.0"
+description = "Asistente de clases: transcripción local en vivo (faster-whisper) + respuestas LLM en un overlay PyQt5 para Windows."
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    # ── Núcleo de la app: UI + integración con el sistema ────────────────────
+    "PyQt5>=5.15",
+    "pywin32>=306",         # hwnd / endurecimiento de foco Win32, bandeja
+    "pynput>=1.7.6",        # hotkey global (Ctrl+Shift+A)
+    "qtawesome>=1.3",       # iconos vectoriales (Material/FontAwesome) para la UI
+    # ── Captura de audio + VAD + STT local ───────────────────────────────────
+    "PyAudioWPatch>=0.2.12",  # WASAPI loopback de la salida del sistema
+    "numpy>=1.24",
+    "scipy>=1.10",            # remuestreo 48k→16k
+    "soundfile>=0.12",
+    "silero-vad>=5.1",        # detección de actividad de voz
+    "faster-whisper>=1.0",    # transcripción local (CTranslate2, CUDA/CPU)
+    # torch/torchaudio los exige silero-vad; se declaran explícitos para poder
+    # pinnearlos al índice CPU (ver [tool.uv.sources]) y mantener el instalador
+    # distribuible bajo el límite de 2 GB por asset de GitHub Releases.
+    "torch>=2.0",
+    "torchaudio>=2.0",
+    # ── Material del curso: extracción de documentos ─────────────────────────
+    "pypdf>=4.0",           # extraer texto de PDF
+    "python-docx>=1.1",     # extraer texto de Word (.docx)
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=7.0",
+    "ruff>=0.8",
+]
+
+[tool.uv]
+# La app se distribuye como código fuente + runtime embeddable, no como wheel.
+package = false
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }
+torchaudio = { index = "pytorch-cpu" }
+
+[tool.pytest.ini_options]
+# Permite que los tests en tests/ importen los módulos del proyecto (raíz en el path).
+pythonpath = ["."]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+
+[tool.ruff.lint]
+select = [
+    "E",  # pycodestyle errores
+    "F",  # pyflakes
+    "I",  # isort (orden de imports)
+    "UP", # pyupgrade
+    "B",  # flake8-bugbear
+]
+
+[tool.ruff.lint.per-file-ignores]
+# El preload de librerías nativas DEBE ejecutarse antes de importar PyQt5
+# (evita WinError 1114); los imports fuera del tope son intencionales.
+"main.py" = ["E402"]

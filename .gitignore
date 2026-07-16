@@ -1,0 +1,24 @@
+# ── Python ───────────────────────────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.venv/
+venv/
+
+# ── Datos de usuario / secretos (NUNCA commitear: contienen claves API) ──────
+class_assistant_settings.json
+class_assistant_settings.json.*
+class_assistant_course.json
+sessions/
+
+# ── Artefactos generados ─────────────────────────────────────────────────────
+*.log
+resumen_*.md
+dist/
+build/
+
+# ── Editor / SO ──────────────────────────────────────────────────────────────
+.vscode/
+Thumbs.db
+desktop.ini
