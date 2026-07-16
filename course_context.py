@@ -37,7 +37,7 @@ def _extract_text(path: str) -> str:
     """Extrae texto de .txt/.md/.pdf/.docx. Lanza ValueError si el formato no es soportado."""
     ext = os.path.splitext(path)[1].lower()
     if ext in (".txt", ".md", ""):
-        with open(path, "r", encoding="utf-8", errors="ignore") as f:
+        with open(path, encoding="utf-8", errors="ignore") as f:
             return f.read()
     if ext == ".pdf":
         from pypdf import PdfReader
@@ -63,7 +63,7 @@ class CourseContext:
     def _load(self):
         pasted, docs = "", []
         try:
-            with open(self._path, "r", encoding="utf-8") as f:
+            with open(self._path, encoding="utf-8") as f:
                 data = json.load(f)
             pasted = data.get("pasted") or ""
             docs = data.get("docs") or []

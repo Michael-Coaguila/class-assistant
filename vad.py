@@ -24,7 +24,7 @@ import numpy as np
 
 try:
     import torch
-    from silero_vad import load_silero_vad, VADIterator
+    from silero_vad import VADIterator, load_silero_vad
     SILERO_AVAILABLE = True
 except ImportError:
     SILERO_AVAILABLE = False

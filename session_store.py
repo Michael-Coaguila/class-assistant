@@ -240,7 +240,7 @@ def list_sessions(base_dir=None):
 def _iter_events(path):
     """Itera las entradas válidas de un .jsonl, saltando líneas corruptas (última línea
     truncada por una caída, p. ej.)."""
-    with open(path, "r", encoding="utf-8") as f:
+    with open(path, encoding="utf-8") as f:
         for line in f:
             line = line.strip()
             if not line:

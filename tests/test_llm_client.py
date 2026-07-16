@@ -147,7 +147,7 @@ def test_gemini_complete_max_tokens_raises_clear_error(monkeypatch):
     c = _client(provider="gemini")
     try:
         c._gemini_complete("", [{"role": "user", "content": "x"}], 100, "gemini-2.5-flash")
-        assert False, "debía lanzar AIError"
+        raise AssertionError("debía lanzar AIError")
     except mod.AIError as e:
         assert "presupuesto" in str(e).lower()
 
@@ -162,8 +162,10 @@ def test_gemini_complete_returns_joined_text(monkeypatch):
 
 
 def test_post_translates_429(monkeypatch):
+    import io
+    import urllib.error
+
     import llm_client as mod
-    import urllib.error, io
 
     def boom(req, timeout=None):
         raise urllib.error.HTTPError("http://x/y", 429, "Too Many", {}, io.BytesIO(b"quota"))
@@ -171,6 +173,6 @@ def test_post_translates_429(monkeypatch):
     monkeypatch.setattr(mod.urllib.request, "urlopen", boom)
     try:
         mod._post("http://x/y", {"content-type": "application/json"}, {"a": 1}, 5)
-        assert False
+        raise AssertionError("debía lanzar AIError")
     except mod.AIError as e:
         assert "429" in str(e) and "minuto" in str(e).lower()

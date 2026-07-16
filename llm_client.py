@@ -30,8 +30,8 @@ largos o visión), con el del constructor como valor por defecto.
 
 import json
 import logging
-import urllib.request
 import urllib.error
+import urllib.request
 
 _log = logging.getLogger(__name__)
 
@@ -58,12 +58,12 @@ def _post(url, headers, payload, timeout, stream=False):
             pass
         if e.code == 429:
             raise AIError("Límite de peticiones alcanzado (429). Espera ~1 minuto y "
-                          "reintenta.")
-        raise AIError(f"La API respondió {e.code}. {body}")
+                          "reintenta.") from e
+        raise AIError(f"La API respondió {e.code}. {body}") from e
     except urllib.error.URLError as e:
-        raise AIError(f"No se pudo conectar con la API: {e.reason}")
+        raise AIError(f"No se pudo conectar con la API: {e.reason}") from e
     except Exception as e:
-        raise AIError(f"Error llamando a la API: {e}")
+        raise AIError(f"Error llamando a la API: {e}") from e
 
 
 def _sse_lines(resp):
@@ -202,8 +202,8 @@ class LLMClient:
                     timeout or self._timeout)
         try:
             return out["content"][0]["text"]
-        except Exception:
-            raise AIError("Respuesta inesperada de Anthropic.")
+        except Exception as e:
+            raise AIError("Respuesta inesperada de Anthropic.") from e
 
     def _anthropic_stream(self, system, messages, max_tokens, model, timeout=None):
         resp = _post("https://api.anthropic.com/v1/messages", self._anthropic_headers(),
@@ -237,8 +237,8 @@ class LLMClient:
                     timeout or self._timeout)
         try:
             return out["choices"][0]["message"]["content"]
-        except Exception:
-            raise AIError("Respuesta inesperada de la API compatible con OpenAI.")
+        except Exception as e:
+            raise AIError("Respuesta inesperada de la API compatible con OpenAI.") from e
 
     def _openai_stream(self, system, messages, max_tokens, model, timeout=None):
         resp = _post(self._openai_url(),

@@ -17,15 +17,15 @@ escuchar, para que el arranque de la app sea inmediato.
 import logging
 import time
 
-from PyQt5.QtCore import QObject, QThread, QCoreApplication, pyqtSignal
+from PyQt5.QtCore import QCoreApplication, QObject, QThread, pyqtSignal
 
-import detector
 import course_context
-import transcript_filter
+import detector
 import session_store
-from llm_client import LLMClient, AIError
-from transcript_buffer import TranscriptBuffer
+import transcript_filter
 from assistant import Assistant
+from llm_client import AIError, LLMClient
+from transcript_buffer import TranscriptBuffer
 
 _log = logging.getLogger(__name__)
 
@@ -87,10 +87,11 @@ class TranscribeWorker(QObject):
 
     def run(self):
         try:
-            import audio_capture  # imports perezosos (cargan torch/whisper)
-            import vad
-            import transcriber
             import numpy as np
+
+            import audio_capture  # imports perezosos (cargan torch/whisper)
+            import transcriber
+            import vad
 
             self._capture = audio_capture.AudioCapture(
                 device_index=(self._settings.get("audio_device_index")

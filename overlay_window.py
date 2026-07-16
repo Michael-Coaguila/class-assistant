@@ -15,27 +15,46 @@ import logging
 import os
 from datetime import datetime
 
-from PyQt5.QtCore import (Qt, QPoint, QSize, QRect, QRectF, QSizeF, QTimer, QEvent,
-                          pyqtSignal)
-from PyQt5.QtGui import (QColor, QPainter, QPainterPath, QLinearGradient, QBrush,
-                         QGuiApplication)
+from PyQt5.QtCore import QEvent, QPoint, QRect, QSize, Qt, QTimer, pyqtSignal
+from PyQt5.QtGui import QBrush, QColor, QGuiApplication, QLinearGradient, QPainter, QPainterPath
 from PyQt5.QtWidgets import (
-    QWidget, QLabel, QPushButton, QVBoxLayout, QHBoxLayout, QTextEdit, QLineEdit,
-    QMenu, QFrame, QComboBox, QDialog, QScroller, QScrollArea, QFileDialog,
-    QLayout, QSizePolicy, QApplication, QListWidget, QListWidgetItem,
-    QSlider, QWidgetAction, QTextBrowser, QCompleter, QSpinBox,
+    QApplication,
+    QComboBox,
+    QCompleter,
+    QDialog,
+    QFileDialog,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QLayout,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
+    QMenu,
+    QPushButton,
+    QScrollArea,
+    QScroller,
+    QSlider,
+    QSpinBox,
+    QTextBrowser,
+    QTextEdit,
+    QVBoxLayout,
+    QWidget,
+    QWidgetAction,
 )
 
 import session_store
 from icons import icon, spin
+
 # Texto puro (escapado HTML + markdown mínimo) vive aparte para poder probarlo sin Qt.
-from text_format import esc as _esc, md_to_html as _md_to_html
+from text_format import esc as _esc
+from text_format import md_to_html as _md_to_html
 
 _log = logging.getLogger(__name__)
 
 try:
-    import win32gui
     import win32con
+    import win32gui
     WIN32_AVAILABLE = True
 except ImportError:
     WIN32_AVAILABLE = False
@@ -561,10 +580,15 @@ class SettingsDialog(_DarkDialog):
 
     # ── helpers ──
     def _section(self, text):
-        lbl = QLabel(text); lbl.setObjectName("section"); return lbl
+        lbl = QLabel(text)
+        lbl.setObjectName("section")
+        return lbl
 
     def _cap(self, text):
-        lbl = QLabel(text); lbl.setObjectName("cap"); lbl.setWordWrap(True); return lbl
+        lbl = QLabel(text)
+        lbl.setObjectName("cap")
+        lbl.setWordWrap(True)
+        return lbl
 
     def _line(self, text, password=False):
         e = QLineEdit(text or "")
@@ -1395,7 +1419,7 @@ class SummaryDialog(_DarkDialog):
             self._flash("Este PyQt5 no trae QtPrintSupport (necesario para PDF).")
             return
         try:
-            from PyQt5.QtGui import QTextDocument, QFont
+            from PyQt5.QtGui import QFont, QTextDocument
             # PDF CLARO y universal (paleta "print"): documento de estudio para abrir en
             # cualquier sitio o archivar (Obsidian), no una foto del tema oscuro de la app.
             # ScreenResolution mantiene los tamaños px del render; doc.print_ pagina solo.

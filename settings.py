@@ -107,7 +107,7 @@ class Settings:
     def _load(self):
         for src in (self._path, self._path + ".bak"):
             try:
-                with open(src, "r", encoding="utf-8") as f:
+                with open(src, encoding="utf-8") as f:
                     saved = json.load(f)
                 if isinstance(saved, dict):
                     merged = dict(_DEFAULTS)

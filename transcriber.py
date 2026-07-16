@@ -14,9 +14,9 @@ import inspect
 import io
 import json
 import logging
-import urllib.request
 import urllib.error
 import urllib.parse
+import urllib.request
 
 import numpy as np
 
@@ -133,12 +133,12 @@ def _multipart(fields: dict, file_field: str, filename: str, file_bytes: bytes,
     for k, v in fields.items():
         parts.append(
             (f"--{_BOUNDARY}\r\nContent-Disposition: form-data; name=\"{k}\"\r\n\r\n"
-             f"{v}\r\n").encode("utf-8"))
+             f"{v}\r\n").encode())
     parts.append(
         (f"--{_BOUNDARY}\r\nContent-Disposition: form-data; name=\"{file_field}\"; "
-         f"filename=\"{filename}\"\r\nContent-Type: {content_type}\r\n\r\n").encode("utf-8"))
+         f"filename=\"{filename}\"\r\nContent-Type: {content_type}\r\n\r\n").encode())
     parts.append(file_bytes)
-    parts.append(f"\r\n--{_BOUNDARY}--\r\n".encode("utf-8"))
+    parts.append(f"\r\n--{_BOUNDARY}--\r\n".encode())
     return b"".join(parts)
 
 
@@ -198,7 +198,7 @@ class CloudTranscriber:
                 # 4xx permanentes (clave, URL o modelo mal) → parar con aviso claro; los
                 # transitorios (429/408/409) y 5xx devuelven "" para saltar ese enunciado.
                 if e.code < 500 and e.code not in (408, 409, 429):
-                    raise TranscriberError(f"Transcripción en la nube: error {e.code}. {body}")
+                    raise TranscriberError(f"Transcripción en la nube: error {e.code}. {body}") from e
                 _log.warning("cloud STT HTTP %s: %s", e.code, body)
                 return ""
             except TranscriberError:
@@ -291,7 +291,7 @@ class DeepgramTranscriber:
                 pass
             # 4xx permanentes (clave/modelo mal) → parar con aviso; transitorios → "".
             if e.code < 500 and e.code not in (408, 409, 429):
-                raise TranscriberError(f"Deepgram: error {e.code}. {body}")
+                raise TranscriberError(f"Deepgram: error {e.code}. {body}") from e
             _log.warning("deepgram HTTP %s: %s", e.code, body)
             return ""
         except TranscriberError:

@@ -1,6 +1,6 @@
 """Tests de la limpieza anti-alucinación (transcript_filter.py)."""
 
-from transcript_filter import clean_transcript, _collapse_repeats
+from transcript_filter import _collapse_repeats, clean_transcript
 
 
 def test_normal_text_passes_through():

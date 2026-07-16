@@ -3,8 +3,7 @@
 import os
 
 import session_store
-from session_store import (SessionStore, list_sessions, read_session,
-                           transcript_text, export_markdown, delete_session)
+from session_store import SessionStore, delete_session, export_markdown, list_sessions, read_session, transcript_text
 
 
 def test_lazy_open_only_on_first_record(tmp_path):
@@ -76,7 +75,6 @@ def test_export_markdown_and_delete(tmp_path):
 # ── Anexado post-cierre (Detener → resumen/Q&A sin sesión fantasma) ──────────────
 def test_append_to_closed_session_does_not_create_ghost(tmp_path):
     import glob
-    import session_store
     st = session_store.SessionStore(base_dir=str(tmp_path))
     st.start(topic="Clase")
     path = st.path
@@ -90,13 +88,11 @@ def test_append_to_closed_session_does_not_create_ghost(tmp_path):
 
 
 def test_append_to_missing_path_returns_false(tmp_path):
-    import session_store
     assert session_store.append_summary(str(tmp_path / "no.jsonl"), "x") is False
     assert session_store.append_summary(None, "x") is False
 
 
 def test_start_twice_same_second_uses_distinct_files(tmp_path):
-    import session_store
     st = session_store.SessionStore(base_dir=str(tmp_path))
     st.start(topic="A")
     p1 = st.path
@@ -114,7 +110,7 @@ def test_slugify_ascii_no_spaces():
 
 
 def test_start_with_course_creates_subfolder(tmp_path):
-    import os, session_store
+    import os
     st = session_store.SessionStore(base_dir=str(tmp_path))
     p = st.start(topic="Subnetting", course="Redes de Computadoras")
     assert os.path.dirname(p).endswith(os.path.join("Redes-de-Computadoras"))
@@ -128,7 +124,6 @@ def test_start_with_course_creates_subfolder(tmp_path):
 
 
 def test_list_sessions_flat_old_session_has_empty_course(tmp_path):
-    import os, session_store
     # sesión "vieja" plana en la raíz
     st = session_store.SessionStore(base_dir=str(tmp_path))
     st.start(topic="X")   # sin course → raíz
@@ -158,7 +153,6 @@ def test_obsidian_frontmatter_without_course_only_clase_tag():
 
 
 def test_export_markdown_includes_frontmatter(tmp_path):
-    import session_store
     st = session_store.SessionStore(base_dir=str(tmp_path))
     p = st.start(topic="Subnetting", course="Redes")
     st.log_transcript("Prof", "una IP tiene 32 bits")
@@ -182,7 +176,7 @@ def test_slugify_non_ascii_gets_deterministic_fallback():
 
 
 def test_start_non_ascii_course_still_creates_subfolder(tmp_path):
-    import os, session_store
+    import os
     st = session_store.SessionStore(base_dir=str(tmp_path))
     p = st.start(topic="レッスン", course="日本語")
     st.close()
@@ -208,6 +202,6 @@ def test_obsidian_frontmatter_escapes_quotes_and_backslash():
     # comilla → \" ; backslash → \\
     assert "curso: " + q + "Redes " + bs + q + "avanzadas" + bs + q + q in fm
     assert "tema: " + q + "C" + bs + bs + "ruta" + q in fm
-    import yaml   # PyYAML está instalado (dependencia de PyQt tooling); round-trip real
+    import yaml  # PyYAML está instalado (dependencia de PyQt tooling); round-trip real
     meta = yaml.safe_load(fm.split("---")[1])
     assert meta["curso"] == course and meta["tema"] == topic

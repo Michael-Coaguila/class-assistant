@@ -105,7 +105,7 @@ def md_to_html(text: str, palette: str = "dark") -> str:
             if code_buf is None:
                 code_buf = []
             else:
-                body = "<br>".join(esc(l) or "&nbsp;" for l in code_buf)
+                body = "<br>".join(esc(ln) or "&nbsp;" for ln in code_buf)
                 out.append(f'<table width="100%" cellpadding="7" cellspacing="0">'
                            f'<tr><td bgcolor="{pal["code_bg"]}">'
                            f'<code style="color:{pal["code_fg"]};">{body}</code>'
@@ -150,5 +150,5 @@ def md_to_html(text: str, palette: str = "dark") -> str:
         out.append(("• " + html) if bullet else html)
     flush_table()
     if code_buf is not None:   # ``` sin cerrar: volcar lo acumulado igualmente
-        out.append("<br>".join(esc(l) for l in code_buf))
+        out.append("<br>".join(esc(ln) for ln in code_buf))
     return "<br>".join(out)

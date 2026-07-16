@@ -58,15 +58,15 @@ class AudioCapture:
         self._src_rate = None
         self._channels = 2
         # Búferes float32 mono a 16 kHz, listos para VAD/STT
-        self.frames: "queue.Queue" = queue.Queue(maxsize=queue_max)
+        self.frames: queue.Queue = queue.Queue(maxsize=queue_max)
 
     # ── Selección de dispositivo ────────────────────────────────────────────────
     def _pick_loopback_device(self):
         """Devuelve el dispositivo loopback de la salida por defecto."""
         try:
             wasapi = self._pa.get_host_api_info_by_type(pyaudio.paWASAPI)
-        except OSError:
-            raise AudioCaptureError("WASAPI no está disponible en este sistema.")
+        except OSError as e:
+            raise AudioCaptureError("WASAPI no está disponible en este sistema.") from e
         default_out = self._pa.get_device_info_by_index(wasapi["defaultOutputDevice"])
         if default_out.get("isLoopbackDevice", False):
             return default_out
@@ -78,15 +78,15 @@ class AudioCapture:
         # Último recurso: helper de PyAudioWPatch
         try:
             return self._pa.get_default_wasapi_loopback()
-        except Exception:
-            raise AudioCaptureError("No se encontró un dispositivo de loopback WASAPI.")
+        except Exception as e:
+            raise AudioCaptureError("No se encontró un dispositivo de loopback WASAPI.") from e
 
     def _pick_input_device(self):
         """Devuelve el micrófono (dispositivo de entrada) por defecto."""
         try:
             return self._pa.get_default_input_device_info()
-        except Exception:
-            raise AudioCaptureError("No se encontró un micrófono por defecto.")
+        except Exception as e:
+            raise AudioCaptureError("No se encontró un micrófono por defecto.") from e
 
     def _resolve_device(self):
         """Dispositivo a abrir. Si hay un índice guardado pero ya no existe o no sirve

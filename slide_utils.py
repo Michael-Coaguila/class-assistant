@@ -10,7 +10,7 @@ offscreen.
 
 import base64
 
-from PyQt5.QtCore import Qt, QBuffer, QByteArray
+from PyQt5.QtCore import QBuffer, QByteArray, Qt
 
 
 def qimage_to_jpeg_b64(image, max_dim=1400, quality=80) -> dict:

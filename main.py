@@ -47,14 +47,14 @@ def _preload_native_libs():
 
 _preload_native_libs()
 
-from PyQt5.QtWidgets import QApplication, QSystemTrayIcon, QMenu, QAction
-from PyQt5.QtGui import QIcon, QPixmap, QColor, QPainter
-from PyQt5.QtCore import Qt, QObject, pyqtSignal
+from PyQt5.QtCore import QObject, Qt, pyqtSignal
+from PyQt5.QtGui import QColor, QIcon, QPainter, QPixmap
 from PyQt5.QtNetwork import QLocalServer, QLocalSocket
+from PyQt5.QtWidgets import QAction, QApplication, QMenu, QSystemTrayIcon
 
-from settings import Settings
-from overlay_window import AssistantOverlay
 from controller import AppController
+from overlay_window import AssistantOverlay
+from settings import Settings
 
 # Una sola instancia (igual que macro-quick-access)
 _SINGLETON_NAME = "ClassAssistant_singleton_v1"
