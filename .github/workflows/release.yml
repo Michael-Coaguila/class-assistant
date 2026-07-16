@@ -53,8 +53,19 @@ jobs:
           GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
         run: |
           $out = Join-Path $env:LOCALAPPDATA "class-assistant-build\out"
+          $notes = @"
+## Como instalar
+
+Descarga **ClassAssistant-Setup-${{ github.ref_name }}.exe** (abajo, en Assets),
+ejecutalo y sigue el asistente. No requiere permisos de administrador.
+
+Si ya tienes la app instalada **no necesitas descargar nada**: se actualiza sola.
+
+*(app-*.zip y manifest.json los usa el actualizador automatico; los archivos
+"Source code" los genera GitHub y solo contienen este README.)*
+"@
           gh release create "${{ github.ref_name }}" `
             --repo "${{ github.repository_owner }}/class-assistant-releases" `
             --title "Asistente de clase ${{ github.ref_name }}" `
-            --generate-notes `
+            --notes $notes `
             "$out\ClassAssistant-Setup-*.exe" "$out\app-*.zip" "$out\manifest.json"
