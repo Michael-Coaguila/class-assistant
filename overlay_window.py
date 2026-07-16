@@ -1380,14 +1380,18 @@ class SummaryDialog(_DarkDialog):
 
     def _default_name(self, ext):
         # Nombre único e identificable: resumen_<curso>_<tema>_<fecha>_<hora>. La hora
-        # evita la colisión de dos clases el mismo día.
+        # evita la colisión de dos clases el mismo día. Se propone en Documentos:
+        # el cwd de una app instalada (Program Files / carpeta del launcher) no
+        # es un lugar donde el usuario deba guardar archivos.
         parts = ["resumen"]
         if self._course:
             parts.append(session_store.slugify(self._course))
         if self._topic:
             parts.append(session_store.slugify(self._topic))
         parts.append(datetime.now().strftime("%Y-%m-%d_%H%M"))
-        return "_".join(parts) + ext
+        docs = os.path.join(os.path.expanduser("~"), "Documents")
+        base = docs if os.path.isdir(docs) else os.path.expanduser("~")
+        return os.path.join(base, "_".join(parts) + ext)
 
     def _copy_all(self):
         QApplication.clipboard().setText(self._md)

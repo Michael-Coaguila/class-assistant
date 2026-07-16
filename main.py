@@ -12,7 +12,6 @@ Dependencias (Fase 0):
 """
 
 import logging
-import os
 import sys
 
 _log = logging.getLogger(__name__)
@@ -54,7 +53,7 @@ from PyQt5.QtWidgets import QAction, QApplication, QMenu, QSystemTrayIcon
 
 from controller import AppController
 from overlay_window import AssistantOverlay
-from settings import Settings
+from settings import Settings, _log_path, migrate_legacy_data
 
 # Una sola instancia (igual que macro-quick-access)
 _SINGLETON_NAME = "ClassAssistant_singleton_v1"
@@ -76,11 +75,7 @@ def _activate_existing_instance() -> bool:
 
 
 def _setup_logging():
-    if getattr(sys, "frozen", False):
-        log_dir = os.path.dirname(sys.executable)
-    else:
-        log_dir = os.path.dirname(os.path.abspath(__file__))
-    log_path = os.path.join(log_dir, "class_assistant.log")
+    log_path = _log_path()
     logging.basicConfig(
         level=logging.WARNING,
         format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
@@ -223,6 +218,7 @@ class TrayApp:
 
 def main():
     _setup_logging()
+    migrate_legacy_data()
     QApplication.setAttribute(Qt.AA_EnableHighDpiScaling, True)
     QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps, True)
 

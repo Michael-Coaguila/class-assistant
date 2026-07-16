@@ -1,27 +1,121 @@
 """
 settings.py — Configuración persistente del Asistente de clase.
 
-Guarda un único JSON junto al script/ejecutable, con escritura atómica y una copia
-de respaldo (.bak) para resistir cierres bruscos. Adaptado del ProfileManager de
-macro-quick-access, pero simplificado: aquí no hay perfiles, solo ajustes globales
-(geometría, opacidad, proveedor de LLM, backend de STT, dispositivo de audio…).
+Guarda un único JSON en %APPDATA%\\ClassAssistant, con escritura atómica y una
+copia de respaldo (.bak) para resistir cierres bruscos. Adaptado del
+ProfileManager de macro-quick-access, pero simplificado: aquí no hay perfiles,
+solo ajustes globales (geometría, opacidad, proveedor de LLM, backend de STT,
+dispositivo de audio…).
+
+Los datos viven fuera del directorio del programa: una app instalada no puede
+escribir junto a sus archivos, y el directorio de desarrollo puede estar
+sincronizado a la nube (las claves API no deben salir de la máquina). Las
+claves API se guardan cifradas con DPAPI (ligadas al usuario de Windows).
 """
 
 import json
 import logging
 import os
-import sys
 
 _log = logging.getLogger(__name__)
 
+_APP_DIRNAME = "ClassAssistant"
+
+
+def _appdata_dir() -> str:
+    """Directorio de datos del usuario (%APPDATA%\\ClassAssistant), creado si falta."""
+    base = os.environ.get("APPDATA") or os.path.expanduser("~")
+    d = os.path.join(base, _APP_DIRNAME)
+    os.makedirs(d, exist_ok=True)
+    return d
+
 
 def _data_path(filename: str) -> str:
-    """Ruta de lectura/escritura junto al .exe (o al script en desarrollo)."""
-    if getattr(sys, "frozen", False):
-        base = os.path.dirname(sys.executable)
-    else:
-        base = os.path.dirname(os.path.abspath(__file__))
-    return os.path.join(base, filename)
+    """Ruta de lectura/escritura para datos persistentes del usuario."""
+    return os.path.join(_appdata_dir(), filename)
+
+
+def _log_path() -> str:
+    """Ruta del log (%LOCALAPPDATA%: es ruido local, no debe ir a perfiles móviles)."""
+    base = os.environ.get("LOCALAPPDATA") or _appdata_dir()
+    d = os.path.join(base, _APP_DIRNAME)
+    os.makedirs(d, exist_ok=True)
+    return os.path.join(d, "class_assistant.log")
+
+
+def _legacy_dir() -> str:
+    """Ubicación histórica de los datos: junto al código fuente."""
+    return os.path.dirname(os.path.abspath(__file__))
+
+
+def migrate_legacy_data() -> None:
+    """Migración única desde la ubicación vieja (junto al script) a %APPDATA%.
+
+    Copia settings (+ .bak), el material del curso y las sesiones. No borra los
+    originales (el directorio viejo puede estar sincronizado a la nube; borrar
+    ahí es decisión del usuario). Idempotente: si ya hay settings nuevos, no hace nada.
+    """
+    import shutil
+
+    new_settings = _data_path(Settings.FILENAME)
+    old_dir = _legacy_dir()
+    old_settings = os.path.join(old_dir, Settings.FILENAME)
+    if os.path.exists(new_settings) or not os.path.exists(old_settings):
+        return
+    # Nombres literales para no importar course_context/session_store (ciclo de imports).
+    for name in (Settings.FILENAME, Settings.FILENAME + ".bak", "class_assistant_course.json"):
+        src = os.path.join(old_dir, name)
+        if os.path.exists(src):
+            try:
+                shutil.copy2(src, _data_path(name))
+            except Exception as e:
+                _log.warning("No se pudo migrar %s: %s", name, e)
+    old_sessions = os.path.join(old_dir, "sessions")
+    new_sessions = _data_path("sessions")
+    if os.path.isdir(old_sessions) and not os.path.isdir(new_sessions):
+        try:
+            shutil.copytree(old_sessions, new_sessions)
+        except Exception as e:
+            _log.warning("No se pudieron migrar las sesiones: %s", e)
+    _log.warning("Datos migrados a %s (los originales siguen en %s; puedes borrarlos).",
+                 _appdata_dir(), old_dir)
+
+
+# ── Cifrado DPAPI de claves API (ligado al usuario de Windows) ────────────────
+_DPAPI_PREFIX = "dpapi:"
+
+
+def _protect(value: str) -> str:
+    """Cifra un secreto con DPAPI → "dpapi:<base64>". Si falla, lo deja en claro."""
+    try:
+        import base64
+
+        import win32crypt
+        blob = win32crypt.CryptProtectData(value.encode("utf-8"), _APP_DIRNAME, None, None, None, 0)
+        return _DPAPI_PREFIX + base64.b64encode(blob).decode("ascii")
+    except Exception as e:
+        _log.warning("No se pudo cifrar la clave con DPAPI (queda en claro): %s", e)
+        return value
+
+
+def _unprotect(value):
+    """Descifra un valor "dpapi:...". Texto plano (settings viejos) pasa tal cual."""
+    if not isinstance(value, str) or not value.startswith(_DPAPI_PREFIX):
+        return value
+    try:
+        import base64
+
+        import win32crypt
+        raw = base64.b64decode(value[len(_DPAPI_PREFIX):])
+        return win32crypt.CryptUnprotectData(raw, None, None, None, 0)[1].decode("utf-8")
+    except Exception as e:
+        # Típico: settings copiados de otro usuario/máquina. Pedir la clave de nuevo.
+        _log.warning("No se pudo descifrar una clave API (¿otro usuario/PC?): %s", e)
+        return ""
+
+
+def _is_secret_key(key: str) -> bool:
+    return key.endswith("_api_key")
 
 
 # Valores por defecto. Cualquier clave nueva se rellena sola al cargar (forward-compat).
@@ -112,6 +206,9 @@ class Settings:
                 if isinstance(saved, dict):
                     merged = dict(_DEFAULTS)
                     merged.update({k: v for k, v in saved.items() if k in _DEFAULTS})
+                    for k in merged:
+                        if _is_secret_key(k):
+                            merged[k] = _unprotect(merged[k])
                     self._data = merged
                     return
             except FileNotFoundError:
@@ -121,11 +218,13 @@ class Settings:
         self._data = dict(_DEFAULTS)
 
     def save(self):
-        """Escritura atómica: temp → respaldo → replace."""
+        """Escritura atómica: temp → respaldo → replace. Las claves API van cifradas."""
+        on_disk = {k: (_protect(v) if _is_secret_key(k) and v else v)
+                   for k, v in self._data.items()}
         tmp = self._path + ".tmp"
         try:
             with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(self._data, f, ensure_ascii=False, indent=2)
+                json.dump(on_disk, f, ensure_ascii=False, indent=2)
             if os.path.exists(self._path):
                 try:
                     os.replace(self._path, self._path + ".bak")
