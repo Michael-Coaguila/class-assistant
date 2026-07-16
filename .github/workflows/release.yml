@@ -59,10 +59,15 @@ jobs:
 Descarga **ClassAssistant-Setup-${{ github.ref_name }}.exe** (abajo, en Assets),
 ejecutalo y sigue el asistente. No requiere permisos de administrador.
 
+Si Windows muestra el aviso azul de SmartScreen (la app no tiene firma digital
+de pago, es normal): pulsa **Mas informacion -> Ejecutar de todas formas**.
+Puedes verificar la descarga comparando su sha256 (mostrado junto a cada asset)
+con ``Get-FileHash <archivo>`` en PowerShell.
+
 Si ya tienes la app instalada **no necesitas descargar nada**: se actualiza sola.
 
 *(app-*.zip y manifest.json los usa el actualizador automatico; los archivos
-"Source code" los genera GitHub y solo contienen este README.)*
+"Source code" los genera GitHub y solo contienen el README del repositorio.)*
 "@
           gh release create "${{ github.ref_name }}" `
             --repo "${{ github.repository_owner }}/class-assistant-releases" `
