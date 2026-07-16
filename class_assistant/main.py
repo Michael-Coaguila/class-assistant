@@ -52,8 +52,8 @@ from PyQt5.QtNetwork import QLocalServer, QLocalSocket
 from PyQt5.QtWidgets import QAction, QApplication, QMenu, QSystemTrayIcon
 
 from class_assistant.controller import AppController
-from class_assistant.overlay_window import AssistantOverlay
 from class_assistant.settings import Settings, _log_path, migrate_legacy_data
+from class_assistant.ui.overlay import AssistantOverlay
 
 # Una sola instancia (igual que macro-quick-access)
 _SINGLETON_NAME = "ClassAssistant_singleton_v1"
