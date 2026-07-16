@@ -7,6 +7,9 @@ requires-python = ">=3.12,<3.13"
 dependencies = [
     # ── Núcleo de la app: UI + integración con el sistema ────────────────────
     "PyQt5>=5.15",
+    # pyqt5-qt5 (las DLLs de Qt) dejó de publicar wheels win_amd64 después de
+    # 5.15.2; sin este pin, uv resuelve 5.15.19 y el build de Windows no instala.
+    "pyqt5-qt5==5.15.2 ; sys_platform == 'win32'",
     "pywin32>=306",         # hwnd / endurecimiento de foco Win32, bandeja
     "pynput>=1.7.6",        # hotkey global (Ctrl+Shift+A)
     "qtawesome>=1.3",       # iconos vectoriales (Material/FontAwesome) para la UI
