@@ -183,7 +183,7 @@ _DEFAULTS = {
 
     # Actualizaciones automáticas (solo app instalada; en desarrollo se desactiva solo)
     "update_check_enabled": True,
-    "update_repo": "",        # repo público de releases, p. ej. "usuario/class-assistant-releases"
+    "update_repo": "Michael-Coaguila/class-assistant-releases",  # repo público de releases
     "update_last_check": 0,   # epoch del último check (throttle de 24 h)
 }
 
