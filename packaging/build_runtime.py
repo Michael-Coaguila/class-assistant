@@ -101,6 +101,51 @@ def fix_pywin32(runtime_dir: str, site: str) -> None:
         log(f"pywin32 fix: {name} -> runtime/")
 
 
+def _longpath(path: str) -> str:
+    """Prefijo \\\\?\\ para que las APIs de Windows acepten rutas > 260 chars."""
+    return "\\\\?\\" + os.path.abspath(path)
+
+
+# Margen para el prefijo de instalación ({localappdata}\Programs\ClassAssistant\
+# runtime\ ≈ 70 chars con nombres de usuario largos). Rutas relativas mayores
+# romperían MAX_PATH al compilar el instalador o al instalar.
+MAX_REL_PATH = 180
+
+
+def prune_runtime(site: str) -> None:
+    """Recorta peso muerto con rutas patológicamente profundas.
+
+    torch trae licencias de terceros anidadas a >10 niveles
+    (…third_party\\dynolog\\third_party\\…\\duktape-1.5.2\\LICENSE.txt) que
+    superan MAX_PATH al sumarles cualquier prefijo: Inno Setup aborta con
+    "cannot find the path specified" y la instalación fallaría igual. La
+    LICENSE principal de cada paquete se conserva."""
+    import glob
+    for pattern in (os.path.join(site, "*.dist-info", "licenses", "third_party"),
+                    os.path.join(site, "*.dist-info", "licenses", "LICENSES_BUNDLED.txt")):
+        for path in glob.glob(pattern):
+            if os.path.isdir(path):
+                shutil.rmtree(_longpath(path), ignore_errors=True)
+            else:
+                os.remove(path)
+            log(f"prune: {os.path.relpath(path, site)}")
+
+
+def check_path_lengths(runtime_dir: str) -> None:
+    """Falla si alguna ruta relativa del runtime rebasa el margen de MAX_PATH."""
+    worst, worst_len = "", 0
+    for dp, _, files in os.walk(_longpath(runtime_dir)):
+        for f in files:
+            rel = os.path.relpath(os.path.join(dp, f), _longpath(runtime_dir))
+            if len(rel) > worst_len:
+                worst, worst_len = rel, len(rel)
+    log(f"ruta relativa más larga: {worst_len} chars")
+    if worst_len > MAX_REL_PATH:
+        raise SystemExit(
+            f"ERROR: ruta relativa de {worst_len} chars (> {MAX_REL_PATH}):\n  {worst}\n"
+            "Rebasaría MAX_PATH al instalar; añade su árbol a prune_runtime().")
+
+
 def write_runtime_version(out_dir: str, runtime_dir: str) -> str:
     """RUNTIME_VERSION = sha256(uv.lock + versión de Python embebido)."""
     h = hashlib.sha256()
@@ -150,6 +195,8 @@ def main() -> None:
     patch_pth(runtime_dir)
     site = install_deps(runtime_dir)
     fix_pywin32(runtime_dir, site)
+    prune_runtime(site)
+    check_path_lengths(runtime_dir)
     write_runtime_version(args.out, runtime_dir)
     check_size(runtime_dir)
     if not args.skip_smoke:
