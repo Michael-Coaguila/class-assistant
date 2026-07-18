@@ -47,6 +47,19 @@ jobs:
         shell: pwsh
         run: powershell -NoProfile -ExecutionPolicy Bypass -File packaging\build_all.ps1
 
+      - name: Firmar manifest (si hay clave configurada)
+        shell: pwsh
+        env:
+          CLASS_ASSISTANT_SIGNING_KEY: ${{ secrets.MANIFEST_SIGNING_KEY }}
+        run: |
+          if (-not $env:CLASS_ASSISTANT_SIGNING_KEY) {
+            Write-Host "Sin secret MANIFEST_SIGNING_KEY: la release sale sin firma del manifest."
+            Write-Host "Generar el par con: uv run python packaging/sign_manifest.py keygen"
+          } else {
+            $out = Join-Path $env:LOCALAPPDATA "class-assistant-build\out"
+            uv run python packaging\sign_manifest.py sign (Join-Path $out "manifest.json")
+          }
+
       - name: Publicar release en el repo publico
         shell: pwsh
         env:
@@ -69,8 +82,10 @@ Si ya tienes la app instalada **no necesitas descargar nada**: se actualiza sola
 *(app-*.zip y manifest.json los usa el actualizador automatico; los archivos
 "Source code" los genera GitHub y solo contienen el README del repositorio.)*
 "@
+          $assets = @("$out\ClassAssistant-Setup-*.exe", "$out\app-*.zip", "$out\manifest.json")
+          if (Test-Path "$out\manifest.json.sig") { $assets += "$out\manifest.json.sig" }
           gh release create "${{ github.ref_name }}" `
             --repo "${{ github.repository_owner }}/class-assistant-releases" `
             --title "Asistente de clase ${{ github.ref_name }}" `
             --notes $notes `
-            "$out\ClassAssistant-Setup-*.exe" "$out\app-*.zip" "$out\manifest.json"
+            @assets

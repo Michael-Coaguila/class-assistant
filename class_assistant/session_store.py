@@ -44,7 +44,7 @@ def slugify(name: str) -> str:
     text = unicodedata.normalize("NFKD", raw).encode("ascii", "ignore").decode()
     text = re.sub(r"[^A-Za-z0-9]+", "-", text).strip("-")
     if not text:
-        text = "id-" + hashlib.sha1(raw.encode("utf-8")).hexdigest()[:8]
+        text = "id-" + hashlib.sha1(raw.encode("utf-8"), usedforsecurity=False).hexdigest()[:8]
     return text[:60]
 
 

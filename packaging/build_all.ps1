@@ -29,6 +29,9 @@ function Step($msg) { Write-Host "== $msg" -ForegroundColor Cyan }
 $versionLine = Select-String -Path (Join-Path $repo "class_assistant\_version.py") -Pattern '__version__\s*=\s*"([^"]+)"'
 $version = $versionLine.Matches[0].Groups[1].Value
 if (-not $version) { throw "No se pudo leer __version__ de _version.py" }
+# pyproject.toml debe coincidir (una versión desincronizada confunde a pip/uv y al updater).
+$pyprojVer = (Select-String -Path (Join-Path $repo "pyproject.toml") -Pattern '^version\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
+if ($pyprojVer -ne $version) { throw "Versión inconsistente: _version.py=$version pero pyproject.toml=$pyprojVer" }
 Step "Versión: $version"
 
 $runtimeDir = Join-Path $BuildRoot "runtime"

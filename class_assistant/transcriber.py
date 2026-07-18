@@ -216,11 +216,11 @@ class CloudTranscriber:
         if self._send_temp:
             fields["temperature"] = str(self._temperature)   # ya validado a float en __init__
         body = _multipart(fields, "file", "audio.wav", wav)
-        req = urllib.request.Request(
+        req = urllib.request.Request(  # noqa: S310 — endpoint https de la config
             f"{self._base}/audio/transcriptions", data=body, method="POST",
             headers={"Authorization": f"Bearer {self._key}",
                      "Content-Type": f"multipart/form-data; boundary={_BOUNDARY}"})
-        with urllib.request.urlopen(req, timeout=self._timeout) as resp:
+        with urllib.request.urlopen(req, timeout=self._timeout) as resp:  # noqa: S310
             raw = resp.read().decode("utf-8", "ignore")
         try:
             return (json.loads(raw).get("text") or "").strip()
@@ -274,11 +274,11 @@ class DeepgramTranscriber:
             _log.warning("deepgram wav: %s", e)
             return ""
         try:
-            req = urllib.request.Request(
+            req = urllib.request.Request(  # noqa: S310 — endpoint https fijo de Deepgram
                 self._url(), data=wav, method="POST",
                 headers={"Authorization": f"Token {self._key}",
                          "Content-Type": "audio/wav"})
-            with urllib.request.urlopen(req, timeout=self._timeout) as resp:
+            with urllib.request.urlopen(req, timeout=self._timeout) as resp:  # noqa: S310
                 out = json.loads(resp.read().decode("utf-8", "ignore"))
             alts = (((out.get("results") or {}).get("channels") or [{}])[0]
                     .get("alternatives") or [])

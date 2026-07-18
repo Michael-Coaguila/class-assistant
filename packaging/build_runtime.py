@@ -45,12 +45,12 @@ def log(msg: str) -> None:
 
 def run(cmd: list[str]) -> None:
     log("$ " + " ".join(cmd))
-    subprocess.run(cmd, check=True)
+    subprocess.run(cmd, check=True)  # noqa: S603 — herramienta de build, comandos propios
 
 
 def download_embeddable(runtime_dir: str) -> None:
     log(f"descargando {EMBED_URL}")
-    with urllib.request.urlopen(EMBED_URL, timeout=120) as resp:
+    with urllib.request.urlopen(EMBED_URL, timeout=120) as resp:  # noqa: S310 — constante https de python.org
         data = resp.read()
     log(f"descargado: {len(data) / 1e6:.1f} MB")
     with zipfile.ZipFile(io.BytesIO(data)) as zf:

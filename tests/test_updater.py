@@ -49,14 +49,19 @@ def fake_install(tmp_path, monkeypatch):
     (root / "app" / "0.9.0" / ".complete").write_text("ok", encoding="ascii")
     monkeypatch.setattr(up, "install_root", lambda: str(root))
     monkeypatch.setattr(up, "_updates_dir", lambda: str(tmp_path / "updates"))
+    # Los tests sirven las releases por file://, que en producción está vetado.
+    monkeypatch.setenv("CLASS_ASSISTANT_DEV_UPDATES", "1")
     return root
 
 
-def _make_release(tmp_path, version, runtime_version="rt-aaa", zip_content=b"data"):
-    """Crea app zip + manifest + release JSON servidos por file://."""
+def _make_release(tmp_path, version, runtime_version="rt-aaa", zip_content=b"data",
+                  extra_zip_members=None, sign_key=None):
+    """Crea app zip + manifest (+ firma opcional) + release JSON servidos por file://."""
     zip_path = tmp_path / f"app-{version}.zip"
     with zipfile.ZipFile(zip_path, "w") as zf:
         zf.writestr("class_assistant/__init__.py", zip_content)
+        for name, data in (extra_zip_members or {}).items():
+            zf.writestr(name, data)
     sha = hashlib.sha256(zip_path.read_bytes()).hexdigest()
 
     manifest = {"version": version, "runtime_version": runtime_version,
@@ -65,10 +70,16 @@ def _make_release(tmp_path, version, runtime_version="rt-aaa", zip_content=b"dat
     man_path = tmp_path / "manifest.json"
     man_path.write_text(json.dumps(manifest), encoding="utf-8")
 
-    release = {"tag_name": f"v{version}", "assets": [
+    assets = [
         {"name": "manifest.json", "browser_download_url": man_path.as_uri()},
         {"name": f"app-{version}.zip", "browser_download_url": zip_path.as_uri()},
-    ]}
+    ]
+    if sign_key is not None:
+        import base64
+        sig_path = tmp_path / "manifest.json.sig"
+        sig_path.write_bytes(base64.b64encode(sign_key.sign(man_path.read_bytes()).signature))
+        assets.append({"name": "manifest.json.sig", "browser_download_url": sig_path.as_uri()})
+    release = {"tag_name": f"v{version}", "assets": assets}
     rel_path = tmp_path / "latest.json"
     rel_path.write_text(json.dumps(release), encoding="utf-8")
     return rel_path.as_uri()
@@ -122,6 +133,70 @@ def test_check_error_de_red_es_silencioso(fake_install, monkeypatch):
     assert up.check_for_update(FakeSettings()) is None  # no lanza
 
 
+# ── Restricción de esquema del override (solo https sin el flag DEV) ─────────
+
+_GITHUB_URL = "https://api.github.com/repos/u/r/releases/latest"
+
+
+def test_override_no_https_se_ignora_sin_flag_dev(monkeypatch):
+    monkeypatch.delenv("CLASS_ASSISTANT_DEV_UPDATES", raising=False)
+    for insegura in ("file:///c/evil.json", "http://evil/latest.json"):
+        monkeypatch.setenv("CLASS_ASSISTANT_UPDATE_URL", insegura)
+        # Cae al repo configurado (origen legítimo), no a la URL insegura.
+        assert up._latest_release_url(FakeSettings()) == _GITHUB_URL
+
+
+def test_override_https_se_acepta_sin_flag_dev(monkeypatch):
+    monkeypatch.delenv("CLASS_ASSISTANT_DEV_UPDATES", raising=False)
+    monkeypatch.setenv("CLASS_ASSISTANT_UPDATE_URL", "https://miservidor/latest.json")
+    assert up._latest_release_url(FakeSettings()) == "https://miservidor/latest.json"
+
+
+def test_override_file_requiere_flag_dev(monkeypatch):
+    monkeypatch.setenv("CLASS_ASSISTANT_DEV_UPDATES", "1")
+    monkeypatch.setenv("CLASS_ASSISTANT_UPDATE_URL", "file:///c/pruebas.json")
+    assert up._latest_release_url(FakeSettings()) == "file:///c/pruebas.json"
+
+
+# ── Firma ed25519 del manifest ────────────────────────────────────────────────
+
+def _keypair():
+    from nacl.signing import SigningKey
+    sk = SigningKey.generate()
+    return sk, bytes(sk.verify_key).hex()
+
+
+def test_check_exige_firma_cuando_hay_clave_publica(fake_install, tmp_path, monkeypatch):
+    _sk, pub = _keypair()
+    monkeypatch.setattr(up, "_MANIFEST_PUBKEY_HEX", pub)
+    monkeypatch.setenv("CLASS_ASSISTANT_UPDATE_URL", _make_release(tmp_path, "99.0.0"))
+    assert up.check_for_update(FakeSettings()) is None  # release sin .sig → se ignora
+
+
+def test_check_acepta_firma_valida(fake_install, tmp_path, monkeypatch):
+    sk, pub = _keypair()
+    monkeypatch.setattr(up, "_MANIFEST_PUBKEY_HEX", pub)
+    monkeypatch.setenv("CLASS_ASSISTANT_UPDATE_URL",
+                       _make_release(tmp_path, "99.0.0", sign_key=sk))
+    info = up.check_for_update(FakeSettings())
+    assert info["version"] == "99.0.0"
+
+
+def test_check_rechaza_firma_de_otra_clave(fake_install, tmp_path, monkeypatch):
+    _sk, pub = _keypair()
+    otra_clave, _ = _keypair()
+    monkeypatch.setattr(up, "_MANIFEST_PUBKEY_HEX", pub)
+    monkeypatch.setenv("CLASS_ASSISTANT_UPDATE_URL",
+                       _make_release(tmp_path, "99.0.0", sign_key=otra_clave))
+    assert up.check_for_update(FakeSettings()) is None
+
+
+def test_sin_clave_publica_no_exige_firma(fake_install, tmp_path, monkeypatch):
+    monkeypatch.setattr(up, "_MANIFEST_PUBKEY_HEX", "")
+    monkeypatch.setenv("CLASS_ASSISTANT_UPDATE_URL", _make_release(tmp_path, "99.0.0"))
+    assert up.check_for_update(FakeSettings())["version"] == "99.0.0"
+
+
 # ── stage_app_update ──────────────────────────────────────────────────────────
 
 def test_stage_extrae_y_marca_complete(fake_install, tmp_path, monkeypatch):
@@ -140,6 +215,18 @@ def test_stage_rechaza_sha_incorrecto(fake_install, tmp_path, monkeypatch):
     info = up.check_for_update(FakeSettings())
     info["app_zip_sha256"] = "0" * 64
     assert up.stage_app_update(info) is False
+    assert not (fake_install / "app" / "99.0.0" / ".complete").exists()
+
+
+def test_stage_rechaza_zip_slip(fake_install, tmp_path, monkeypatch):
+    # Miembro "../evil.txt": escaparía de app/99.0.0/ hacia app/. El zip entero
+    # se rechaza y no queda nada extraído fuera del destino.
+    monkeypatch.setenv("CLASS_ASSISTANT_UPDATE_URL",
+                       _make_release(tmp_path, "99.0.0",
+                                     extra_zip_members={"../evil.txt": b"pwned"}))
+    info = up.check_for_update(FakeSettings())
+    assert up.stage_app_update(info) is False
+    assert not (fake_install / "app" / "evil.txt").exists()
     assert not (fake_install / "app" / "99.0.0" / ".complete").exists()
 
 

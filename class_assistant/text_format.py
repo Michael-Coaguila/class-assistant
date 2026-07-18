@@ -80,7 +80,7 @@ def _table_html(rows, pal) -> str:
     return "".join(out)
 
 
-def md_to_html(text: str, palette: str = "dark") -> str:
+def md_to_html(text: str, palette: str = "dark") -> str:  # noqa: C901 — un case por construcción de markdown; partirlo no lo haría más claro
     """Convierte markdown a HTML seguro para el subconjunto rich-text de Qt.
     Soporta títulos (#..######), **negrita**, *cursiva*, `código`, bloques ```,
     tablas (| a | b |), citas (>), viñetas (-, *, •), listas numeradas, casillas

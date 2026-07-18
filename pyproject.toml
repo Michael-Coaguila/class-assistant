@@ -1,6 +1,6 @@
 [project]
 name = "class-assistant"
-version = "0.9.0"
+version = "1.0.0"  # debe coincidir con class_assistant/_version.py (build_all.ps1 lo verifica)
 description = "Asistente de clases: transcripción local en vivo (faster-whisper) + respuestas LLM en un overlay PyQt5 para Windows."
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
@@ -28,6 +28,8 @@ dependencies = [
     # ── Material del curso: extracción de documentos ─────────────────────────
     "pypdf>=4.0",           # extraer texto de PDF
     "python-docx>=1.1",     # extraer texto de Word (.docx)
+    # ── Actualizaciones ──────────────────────────────────────────────────────
+    "pynacl>=1.5",          # verificación ed25519 del manifest de releases
 ]
 
 [dependency-groups]
@@ -60,14 +62,28 @@ target-version = "py312"
 
 [tool.ruff.lint]
 select = [
-    "E",  # pycodestyle errores
-    "F",  # pyflakes
-    "I",  # isort (orden de imports)
-    "UP", # pyupgrade
-    "B",  # flake8-bugbear
+    "E",   # pycodestyle errores
+    "F",   # pyflakes
+    "I",   # isort (orden de imports)
+    "UP",  # pyupgrade
+    "B",   # flake8-bugbear
+    "S",   # flake8-bandit (seguridad)
+    "C90", # mccabe (complejidad ciclomática)
 ]
+
+ignore = [
+    # try/except-pass|continue: los existentes están auditados y son intencionales
+    # (teardown best-effort de Qt/audio, descarte de búferes); los comentarios en
+    # cada sitio explican el porqué. Los fallos relevantes SÍ se loguean.
+    "S110", "S112",
+]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 12
 
 [tool.ruff.lint.per-file-ignores]
 # El preload de librerías nativas DEBE ejecutarse antes de importar PyQt5
 # (evita WinError 1114); los imports fuera del tope son intencionales.
 "main.py" = ["E402"]
+# assert es el mecanismo normal de pytest.
+"tests/*" = ["S101"]

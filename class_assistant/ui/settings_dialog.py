@@ -41,6 +41,14 @@ class SettingsDialog(_DarkDialog):
         v.setContentsMargins(16, 6, 16, 14)
         v.setSpacing(8)
 
+        # Aviso si alguna clave API guardada no se pudo descifrar (DPAPI liga las
+        # claves al usuario de Windows: settings copiados de otro PC son ilegibles).
+        if any(err == "ilegible" for err in settings.secret_errors().values()):
+            v.addWidget(self._cap(
+                "⚠ Alguna clave API guardada no se pudo descifrar (típico al copiar los "
+                "ajustes desde otro PC u otro usuario de Windows). Vuelve a introducirla "
+                "y pulsa Guardar."))
+
         # ── Audio ──
         v.addWidget(self._section("🔊  Dispositivos de audio"))
         v.addWidget(self._cap("Audio de la clase (salida)"))
@@ -114,6 +122,8 @@ class SettingsDialog(_DarkDialog):
         self._stt_model = self._line(settings.get("stt_cloud_model", ""))
         self._stt_url_cap = self._cap("URL del API (ej. https://api.openai.com/v1)")
         self._stt_cloud_rows = [
+            self._cap("Privacidad: en modo nube, el audio de la clase se envía al "
+                      "proveedor elegido para transcribirlo."),
             self._cap("Proveedor de nube"), self._stt_provider,
             self._cap("Preajuste (autocompleta proveedor, URL y modelo)"), self._stt_preset,
             self._stt_url_cap, self._stt_url,
@@ -149,6 +159,10 @@ class SettingsDialog(_DarkDialog):
 
         # ── LLM ──
         v.addWidget(self._section("🤖  Modelo de IA (respuestas)"))
+        v.addWidget(self._cap(
+            "Privacidad: para generar las respuestas, la transcripción de la clase, tus "
+            "preguntas y el material del curso se envían al proveedor de IA configurado "
+            "(un servicio en la nube)."))
         self._llm_provider = QComboBox()
         self._fit_combo(self._llm_provider)
         for label, val in (("OpenAI-compatible (DeepSeek, OpenAI, OpenRouter…)", "openai"),
@@ -323,6 +337,13 @@ class SettingsDialog(_DarkDialog):
         s.set("vision_model", self._vis_model.text().strip() or "gemini-2.5-flash")
         s.set("vision_base_url", self._vis_url.text().strip())
         s.set("update_check_enabled", self._update_check.isChecked())
+        if any(err == "no_cifrada" for err in s.secret_errors().values()):
+            from PyQt5.QtWidgets import QMessageBox
+            QMessageBox.warning(
+                self, "Clave no guardada",
+                "No se pudo cifrar la clave API con DPAPI, así que NO se guardó en disco "
+                "(la app la usará solo durante esta sesión y habrá que reintroducirla). "
+                "Suele indicar un problema con pywin32; revisa el log.")
         self.accept()
 
 
