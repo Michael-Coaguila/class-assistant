@@ -111,7 +111,7 @@ class SessionStore:
     def path(self):
         return self._path
 
-    def start(self, topic="", course="") -> str:
+    def start(self, topic="", course="") -> str | None:
         """Abre una sesión nueva (cierra implícitamente la anterior). Se guarda en la
         subcarpeta del curso (sessions/<curso>/) y el nombre incluye fecha_hora_tema para
         que dos clases del mismo día no colisionen. Devuelve la ruta (o None con el
@@ -272,7 +272,8 @@ def _read_meta(path) -> dict:
 
 def read_session(path) -> dict:
     """Devuelve {'meta': {...}, 'events': [...]} con todas las entradas de la sesión."""
-    meta, events = {}, []
+    meta: dict = {}
+    events: list = []
     for ev in _iter_events(path):
         if ev.get("type") == "meta" and not meta:
             meta = ev

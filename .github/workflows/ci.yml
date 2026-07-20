@@ -22,6 +22,12 @@ jobs:
       - name: Lint (ruff)
         run: uv run ruff check .
 
+      - name: Tipos (mypy, informativo)
+        # Laxo y acotado al núcleo (ver [tool.mypy] en pyproject). No bloquea el CI
+        # mientras el resto del código se va anotando; quitar cuando cubra todo.
+        continue-on-error: true
+        run: uv run mypy
+
       - name: Tests
         env:
           # pytest-qt crea una QApplication; en el runner sin escritorio

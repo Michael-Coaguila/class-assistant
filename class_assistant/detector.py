@@ -38,15 +38,15 @@ def _norm(text: str) -> str:
 #
 #  Abajo hay un punto de partida razonable. AJÚSTALO.
 # ════════════════════════════════════════════════════════════════════════════
-_ASK_PHRASES = (
+_ASK_PHRASES: tuple[str, ...] = (
     "alguien sabe", "alguien me dice", "alguien puede", "alguien recuerda",
     "qué opinan", "quién me dice", "díganme", "a ver quién", "cómo resolver",
     "cómo se resuelve", "qué pasaría", "me podrían decir", "qué creen",
 )
-_INTERROGATIVE_STARTS = (
+_INTERROGATIVE_STARTS: tuple[str, ...] = (
     "qué", "cómo", "cuál", "por qué", "para qué", "quién", "cuándo", "dónde", "cuánto",
 )
-_CONCEPT_PHRASES = (
+_CONCEPT_PHRASES: tuple[str, ...] = (
     "se llama", "se define", "se conoce como", "conocido como", "el concepto de",
     "lo que significa", "se denomina",
 )

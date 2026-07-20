@@ -36,6 +36,7 @@ dependencies = [
 
 [dependency-groups]
 dev = [
+    "mypy>=2.3.0",
     "pytest>=7.0",
     "pytest-qt>=4.5.0",
     "ruff>=0.8",
@@ -61,6 +62,23 @@ testpaths = ["tests"]
 # pytest-qt NO se autocarga: importaría PyQt5 antes que torch y rompería las DLLs
 # en Windows (WinError 1114). conftest.py precarga las libs nativas y lo carga después.
 addopts = "-p no:pytest-qt"
+
+[tool.mypy]
+# Chequeo de tipos LAXO y acotado al núcleo sin Qt (roadmap fase 4): los módulos de
+# UI/audio quedan fuera por ahora. Ampliar `files` según se vayan anotando módulos.
+python_version = "3.12"
+ignore_missing_imports = true
+check_untyped_defs = true
+files = [
+    "class_assistant/llm_client.py",
+    "class_assistant/course_context.py",
+    "class_assistant/session_store.py",
+    "class_assistant/settings.py",
+    "class_assistant/detector.py",
+    "class_assistant/decision.py",
+    "class_assistant/retrieval.py",
+    "class_assistant/updater.py",
+]
 
 [tool.ruff]
 line-length = 120

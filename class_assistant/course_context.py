@@ -64,7 +64,8 @@ class CourseContext:
 
     # ── Persistencia del material largo ──────────────────────────────────────────
     def _load(self):
-        pasted, docs = "", []
+        pasted = ""
+        docs: list = []
         try:
             with open(self._path, encoding="utf-8") as f:
                 data = json.load(f)
