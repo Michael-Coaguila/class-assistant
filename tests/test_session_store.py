@@ -267,3 +267,37 @@ def test_store_reactivado_vuelve_a_guardar(tmp_path):
     s.log_transcript("Prof", "esto sí")
     assert s.is_open() is True
     assert transcript_text(s.path) == "Prof: esto sí"
+
+
+# ── Búsqueda en el historial (fase 4) ──────────────────────────────────────────────
+
+def test_search_sessions_encuentra_la_clase_correcta(tmp_path):
+    redes = SessionStore(base_dir=str(tmp_path))
+    redes.start(topic="Subnetting", course="Redes")
+    redes.log_transcript("Prof", "la máscara de subred divide la dirección en red y host")
+    redes.close()
+    cocina = SessionStore(base_dir=str(tmp_path))
+    cocina.start(topic="Paella", course="Cocina")
+    cocina.log_transcript("Prof", "el arroz se sofríe antes de añadir el caldo")
+    cocina.close()
+
+    hits = session_store.search_sessions("mascara de subred", base_dir=str(tmp_path))
+    assert hits and hits[0]["topic"] == "Subnetting"
+    assert "subred" in hits[0]["snippet"]
+
+
+def test_search_sessions_dedup_por_sesion_y_busca_en_qa(tmp_path):
+    s = SessionStore(base_dir=str(tmp_path))
+    s.start(topic="Grafos")
+    s.log_transcript("Prof", "hoy veremos recorridos de grafos")
+    s.log_qa("¿qué es Dijkstra?", "Un algoritmo de caminos mínimos con pesos positivos.")
+    s.log_transcript("Prof", "Dijkstra no admite pesos negativos")
+    s.close()
+
+    hits = session_store.search_sessions("dijkstra caminos minimos", base_dir=str(tmp_path))
+    assert len(hits) == 1                       # una sesión, aunque matchean varias líneas
+    assert "Dijkstra" in hits[0]["snippet"] or "caminos" in hits[0]["snippet"]
+
+
+def test_search_sessions_sin_resultados(tmp_path):
+    assert session_store.search_sessions("nada", base_dir=str(tmp_path)) == []

@@ -333,6 +333,45 @@ def delete_session(path):
         return False
 
 
+# ── Búsqueda en el historial (fase 4; reusa el BM25 del retrieval) ─────────────────
+def search_sessions(query, base_dir=None, top_k=10) -> list:
+    """Busca en TODO el historial (transcripciones, preguntas y resúmenes) y devuelve
+    las sesiones ordenadas por relevancia, cada una con su pasaje más relevante:
+    [{...metadatos de list_sessions..., "snippet": str}]. Local y sin red (BM25)."""
+    from class_assistant import retrieval
+
+    sessions = list_sessions(base_dir)
+    chunks = []
+    for s in sessions:
+        try:
+            for ev in _iter_events(s["path"]):
+                kind = ev.get("type")
+                if kind == "transcript" or kind == "summary":
+                    text = (ev.get("text") or "").strip()
+                elif kind == "qa":
+                    text = f"{ev.get('q', '')} {ev.get('a', '')}".strip()
+                else:
+                    continue
+                if text:
+                    chunks.append({"source": s["path"], "text": text})
+        except OSError as e:
+            _log.warning("No se pudo leer %s al buscar: %s", s["path"], e)
+    hits = retrieval.MaterialIndex(chunks).search(query, top_k=top_k * 3)
+    by_path = {s["path"]: s for s in sessions}
+    out, seen = [], set()
+    for h in hits:
+        path = h["source"]
+        if path in seen:
+            continue
+        seen.add(path)
+        result = dict(by_path[path])
+        result["snippet"] = h["text"][:200]
+        out.append(result)
+        if len(out) >= top_k:
+            break
+    return out
+
+
 # ── Retención y borrado del historial (fase 2) ─────────────────────────────────────
 def _remove_empty_course_dirs(base):
     """Quita las subcarpetas de curso que quedaron vacías tras borrar sesiones."""
