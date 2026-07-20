@@ -16,6 +16,7 @@ claves API se guardan cifradas con DPAPI (ligadas al usuario de Windows).
 import json
 import logging
 import os
+from typing import Any
 
 _log = logging.getLogger(__name__)
 
@@ -125,7 +126,7 @@ def _is_secret_key(key: str) -> bool:
 
 
 # Valores por defecto. Cualquier clave nueva se rellena sola al cargar (forward-compat).
-_DEFAULTS = {
+_DEFAULTS: dict[str, Any] = {
     # Ventana
     "window_pos": None,            # [x, y] o None = posición por defecto del SO
     "window_size": [380, 520],

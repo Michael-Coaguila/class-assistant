@@ -90,6 +90,7 @@ class MaterialIndex:
         self._chunks = list(chunks)
         self._bm25 = None
         tokenized = [normalize_tokens(c["text"]) for c in self._chunks]
+        self._token_sets = [set(t) for t in tokenized]
         # BM25Okapi divide por el nº de documentos: no acepta corpus vacío.
         if any(tokenized):
             from rank_bm25 import BM25Okapi
@@ -99,13 +100,22 @@ class MaterialIndex:
         return len(self._chunks)
 
     def search(self, query: str, top_k: int = 6) -> list:
-        """Fragmentos más relevantes para la consulta (score > 0), en orden."""
+        """Fragmentos relevantes para la consulta, mejores primero.
+
+        Un fragmento califica por score BM25 > 0 o, como respaldo, por compartir
+        algún token con la consulta: con corpus diminutos (2 docs) el IDF de un
+        término presente en la mitad de ellos es exactamente 0 y el score solo
+        no basta. Sin ningún solape, no hay resultados (nunca ruido)."""
         tokens = normalize_tokens(query)
         if self._bm25 is None or not tokens:
             return []
         scores = self._bm25.get_scores(tokens)
-        ranked = sorted(range(len(scores)), key=lambda i: scores[i], reverse=True)
-        return [self._chunks[i] for i in ranked[:top_k] if scores[i] > 0]
+        qset = set(tokens)
+        candidates = [i for i in range(len(scores))
+                      if scores[i] > 0 or (qset & self._token_sets[i])]
+        candidates.sort(key=lambda i: (scores[i], len(qset & self._token_sets[i])),
+                        reverse=True)
+        return [self._chunks[i] for i in candidates[:top_k]]
 
 
 def build_index(pasted: str, docs: list) -> MaterialIndex:

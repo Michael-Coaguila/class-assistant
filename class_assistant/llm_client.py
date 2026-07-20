@@ -188,6 +188,23 @@ class LLMClient:
             return model
         return self._model_deep if deep else self._model_fast
 
+    def _stream_sse(self, url, headers, body, timeout, extract):
+        """Bucle de streaming común a los tres proveedores: abre el POST SSE y cede
+        los trozos de texto que `extract` saque de cada evento. Eventos sin texto o
+        con otra forma (pings, metadatos) se ignoran sin romper el flujo.
+
+        Los `_complete` NO se unifican a propósito: el de Gemini diagnostica truncados
+        y bloqueos de seguridad que los otros no tienen; forzarlos a un molde común
+        los haría menos claros."""
+        resp = _post(url, headers, body, timeout or self._timeout, stream=True)
+        for ev in _sse_lines(resp):
+            try:
+                piece = extract(ev)
+            except Exception:  # noqa: BLE001 — evento con otra estructura
+                piece = None
+            if piece:
+                yield piece
+
     # ── API pública ──────────────────────────────────────────────────────────────
     def complete(self, system, messages, max_tokens=400, model=None, deep=False,
                  timeout=None) -> str:
@@ -240,14 +257,11 @@ class LLMClient:
             raise AIError("Respuesta inesperada de Anthropic.") from e
 
     def _anthropic_stream(self, system, messages, max_tokens, model, timeout=None):
-        resp = _post("https://api.anthropic.com/v1/messages", self._anthropic_headers(),
-                     self._anthropic_body(system, messages, max_tokens, model, True),
-                     timeout or self._timeout, stream=True)
-        for ev in _sse_lines(resp):
-            if ev.get("type") == "content_block_delta":
-                piece = ev.get("delta", {}).get("text")
-                if piece:
-                    yield piece
+        yield from self._stream_sse(
+            "https://api.anthropic.com/v1/messages", self._anthropic_headers(),
+            self._anthropic_body(system, messages, max_tokens, model, True), timeout,
+            lambda ev: (ev.get("delta", {}).get("text")
+                        if ev.get("type") == "content_block_delta" else None))
 
     # ── OpenAI / compatible ──────────────────────────────────────────────────────
     def _openai_url(self):
@@ -275,17 +289,11 @@ class LLMClient:
             raise AIError("Respuesta inesperada de la API compatible con OpenAI.") from e
 
     def _openai_stream(self, system, messages, max_tokens, model, timeout=None):
-        resp = _post(self._openai_url(),
-                     {"Authorization": f"Bearer {self._key}", "content-type": "application/json"},
-                     self._openai_body(system, messages, max_tokens, model, True),
-                     timeout or self._timeout, stream=True)
-        for ev in _sse_lines(resp):
-            try:
-                piece = ev["choices"][0]["delta"].get("content")
-            except Exception:
-                piece = None
-            if piece:
-                yield piece
+        yield from self._stream_sse(
+            self._openai_url(),
+            {"Authorization": f"Bearer {self._key}", "content-type": "application/json"},
+            self._openai_body(system, messages, max_tokens, model, True), timeout,
+            lambda ev: ev["choices"][0]["delta"].get("content"))
 
     # ── Google Gemini ────────────────────────────────────────────────────────────
     def _gemini_contents(self, messages):
@@ -340,13 +348,7 @@ class LLMClient:
     def _gemini_stream(self, system, messages, max_tokens, model, timeout=None):
         url = (f"https://generativelanguage.googleapis.com/v1beta/models/"
                f"{model}:streamGenerateContent?alt=sse&key={self._key}")
-        resp = _post(url, {"content-type": "application/json"},
-                     self._gemini_body(system, messages, max_tokens, model),
-                     timeout or self._timeout, stream=True)
-        for ev in _sse_lines(resp):
-            try:
-                piece = self._gemini_text((ev.get("candidates") or [{}])[0])
-            except Exception:
-                piece = None
-            if piece:
-                yield piece
+        yield from self._stream_sse(
+            url, {"content-type": "application/json"},
+            self._gemini_body(system, messages, max_tokens, model), timeout,
+            lambda ev: self._gemini_text((ev.get("candidates") or [{}])[0]))

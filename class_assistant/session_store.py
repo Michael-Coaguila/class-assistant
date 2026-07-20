@@ -111,7 +111,7 @@ class SessionStore:
     def path(self):
         return self._path
 
-    def start(self, topic="", course="") -> str:
+    def start(self, topic="", course="") -> str | None:
         """Abre una sesión nueva (cierra implícitamente la anterior). Se guarda en la
         subcarpeta del curso (sessions/<curso>/) y el nombre incluye fecha_hora_tema para
         que dos clases del mismo día no colisionen. Devuelve la ruta (o None con el
@@ -272,7 +272,8 @@ def _read_meta(path) -> dict:
 
 def read_session(path) -> dict:
     """Devuelve {'meta': {...}, 'events': [...]} con todas las entradas de la sesión."""
-    meta, events = {}, []
+    meta: dict = {}
+    events: list = []
     for ev in _iter_events(path):
         if ev.get("type") == "meta" and not meta:
             meta = ev
@@ -330,6 +331,45 @@ def delete_session(path):
     except Exception as e:  # noqa: BLE001
         _log.warning("No se pudo borrar la sesión %s: %s", path, e)
         return False
+
+
+# ── Búsqueda en el historial (fase 4; reusa el BM25 del retrieval) ─────────────────
+def search_sessions(query, base_dir=None, top_k=10) -> list:
+    """Busca en TODO el historial (transcripciones, preguntas y resúmenes) y devuelve
+    las sesiones ordenadas por relevancia, cada una con su pasaje más relevante:
+    [{...metadatos de list_sessions..., "snippet": str}]. Local y sin red (BM25)."""
+    from class_assistant import retrieval
+
+    sessions = list_sessions(base_dir)
+    chunks = []
+    for s in sessions:
+        try:
+            for ev in _iter_events(s["path"]):
+                kind = ev.get("type")
+                if kind == "transcript" or kind == "summary":
+                    text = (ev.get("text") or "").strip()
+                elif kind == "qa":
+                    text = f"{ev.get('q', '')} {ev.get('a', '')}".strip()
+                else:
+                    continue
+                if text:
+                    chunks.append({"source": s["path"], "text": text})
+        except OSError as e:
+            _log.warning("No se pudo leer %s al buscar: %s", s["path"], e)
+    hits = retrieval.MaterialIndex(chunks).search(query, top_k=top_k * 3)
+    by_path = {s["path"]: s for s in sessions}
+    out, seen = [], set()
+    for h in hits:
+        path = h["source"]
+        if path in seen:
+            continue
+        seen.add(path)
+        result = dict(by_path[path])
+        result["snippet"] = h["text"][:200]
+        out.append(result)
+        if len(out) >= top_k:
+            break
+    return out
 
 
 # ── Retención y borrado del historial (fase 2) ─────────────────────────────────────
