@@ -30,10 +30,17 @@ largos o visión), con el del constructor como valor por defecto.
 
 import json
 import logging
+import random
+import time
 import urllib.error
 import urllib.request
 
 _log = logging.getLogger(__name__)
+
+# Reintentos de red: 3 intentos con backoff exponencial + jitter (~0.5 / 1 / 2 s).
+# Solo errores transitorios; los 4xx de auth/parámetros fallan a la primera.
+_RETRY_ATTEMPTS = 3
+_RETRY_BASE_S = 0.5
 
 
 class AIError(Exception):
@@ -41,29 +48,56 @@ class AIError(Exception):
 
 
 # ── Transporte ───────────────────────────────────────────────────────────────────
-def _post(url, headers, payload, timeout, stream=False):
-    data = json.dumps(payload).encode("utf-8")
-    req = urllib.request.Request(url, data=data, headers=headers, method="POST")  # noqa: S310 — endpoints https de la config
-    try:
-        resp = urllib.request.urlopen(req, timeout=timeout)  # noqa: S310
-        if stream:
-            return resp  # iterable de líneas (SSE); el llamador lo cierra
-        with resp:
-            return json.loads(resp.read().decode("utf-8"))
-    except urllib.error.HTTPError as e:
+def _retryable(exc) -> bool:
+    """Transitorios: red caída/timeout (URLError/OSError), 429 y 5xx. Los demás 4xx
+    (clave mala, modelo inexistente…) no: reintentarlos solo repite el mismo fallo."""
+    if isinstance(exc, urllib.error.HTTPError):
+        return exc.code == 429 or exc.code >= 500
+    return isinstance(exc, OSError)   # URLError y socket.timeout son OSError
+
+
+def _to_ai_error(e) -> AIError:
+    if isinstance(e, urllib.error.HTTPError):
         body = ""
         try:
             body = e.read().decode("utf-8", "ignore")[:300]
         except Exception:
             pass
         if e.code == 429:
-            raise AIError("Límite de peticiones alcanzado (429). Espera ~1 minuto y "
-                          "reintenta.") from e
-        raise AIError(f"La API respondió {e.code}. {body}") from e
-    except urllib.error.URLError as e:
-        raise AIError(f"No se pudo conectar con la API: {e.reason}") from e
-    except Exception as e:
-        raise AIError(f"Error llamando a la API: {e}") from e
+            return AIError("Límite de peticiones alcanzado (429). Espera ~1 minuto y "
+                           "reintenta.")
+        return AIError(f"La API respondió {e.code}. {body}")
+    if isinstance(e, urllib.error.URLError):
+        return AIError(f"No se pudo conectar con la API: {e.reason}")
+    return AIError(f"Error llamando a la API: {e}")
+
+
+def _post(url, headers, payload, timeout, stream=False):
+    """POST JSON con reintentos ante errores transitorios.
+
+    En streaming solo se reintenta el ESTABLECIMIENTO de la conexión (antes del
+    primer token): un corte a mitad de flujo se propaga al llamador, porque
+    reintentar entonces duplicaría el texto ya mostrado en la UI."""
+    data = json.dumps(payload).encode("utf-8")
+    last = None
+    for attempt in range(_RETRY_ATTEMPTS):
+        if attempt:
+            delay = _RETRY_BASE_S * (2 ** (attempt - 1))
+            time.sleep(delay * (1.0 + random.random()))  # noqa: S311 — jitter, no criptografía
+            _log.info("LLM: reintento %d/%d tras error transitorio: %s",
+                      attempt + 1, _RETRY_ATTEMPTS, last)
+        req = urllib.request.Request(url, data=data, headers=headers, method="POST")  # noqa: S310 — endpoints https de la config
+        try:
+            resp = urllib.request.urlopen(req, timeout=timeout)  # noqa: S310
+            if stream:
+                return resp  # iterable de líneas (SSE); el llamador lo cierra
+            with resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except Exception as e:
+            last = e
+            if not _retryable(e):
+                break
+    raise _to_ai_error(last) from last
 
 
 def _sse_lines(resp):

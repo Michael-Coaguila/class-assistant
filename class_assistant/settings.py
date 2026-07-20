@@ -173,6 +173,10 @@ _DEFAULTS = {
     "audio_device_index": None,    # loopback de la salida (audio de la clase)
     "mic_device_index": None,      # micrófono (tu voz)
 
+    # Sesiones (historial de clases en disco)
+    "sessions_enabled": True,        # guardar transcripción + Q&A de cada clase
+    "session_retention_days": 90,    # borrar clases más viejas que N días (0 = conservar todo)
+
     # Comportamiento
     "privacy_notice_ack": False,   # aviso de privacidad (LLM en la nube) ya mostrado
     "proactive_enabled": True,

@@ -13,7 +13,7 @@ import time
 
 from PyQt5.QtCore import QCoreApplication, QThread
 
-from class_assistant import course_context, detector, session_store
+from class_assistant import course_context, decision, detector, session_store
 from class_assistant.assistant import Assistant
 from class_assistant.llm_client import LLMClient
 from class_assistant.transcript_buffer import TranscriptBuffer
@@ -48,7 +48,8 @@ class AppController:
         self._overlay = overlay
         self._settings = settings
         self._buffer = TranscriptBuffer()
-        self._session = session_store.SessionStore()   # guarda transcripción + Q&A por clase
+        self._session = session_store.SessionStore(    # guarda transcripción + Q&A por clase
+            enabled=bool(settings.get("sessions_enabled", True)))
         self._course = course_context.CourseContext(settings)
         self._llm = LLMClient(settings.llm_config())
         self._vision_llm = LLMClient(settings.vision_config())
@@ -73,8 +74,7 @@ class AppController:
         self._want_listening = False  # estado DESEADO por el usuario (separado del actual)
         self._want_mic = False
         self._proactive_busy = False
-        self._last_proactive_t = 0.0
-        self._last_trigger = ""
+        self._proactive_gate = decision.CooldownGate(_PROACTIVE_COOLDOWN_S)
         self._catchup_jobs = []
         self._catchup_busy = False    # rescate manual en curso (anti-spam de clics)
         self._termgen_jobs = []       # generación de términos del curso (autocompletar)
@@ -82,8 +82,8 @@ class AppController:
         self._summary_busy = False
         self._focus_on = False
         self._focus_busy = False
-        self._last_focus_t = 0.0
-        self._last_focus_trigger = ""
+        self._focus_gate = decision.CooldownGate(_FOCUS_COOLDOWN_S)
+        self._bg_error_shown = set()  # avisos de fallos en 2º plano ya mostrados (anti-spam)
 
         overlay.listen_toggled.connect(self._on_listen_toggled)
         overlay.stop_requested.connect(self._on_stop)
@@ -262,6 +262,7 @@ class AppController:
     # ── Aplicar configuración (dispositivos / STT / LLM) ──────────────────────────
     def _on_settings_applied(self):
         # Recargar material del curso y reconstruir cliente LLM + asistente.
+        self._session.set_enabled(bool(self._settings.get("sessions_enabled", True)))
         self._course.reload()
         self._llm = LLMClient(self._settings.llm_config())
         self._vision_llm = LLMClient(self._settings.vision_config())
@@ -273,18 +274,25 @@ class AppController:
             self._restart("mic")
 
     # ── Proactividad ─────────────────────────────────────────────────────────────
+    def _notify_bg_error(self, key: str, msg: str):
+        """Aviso de fallo de una tarea en SEGUNDO plano (proactivo/focus): visible,
+        pero una sola vez por tipo y sesión — con la red caída cada enunciado
+        fallaría y el toast se volvería spam."""
+        if key in self._bg_error_shown:
+            return
+        self._bg_error_shown.add(key)
+        self._overlay.show_toast(msg, "warn")
+
     def _maybe_proactive(self, text: str):
         if not self._settings.get("proactive_enabled", True):
             return
-        if self._proactive_busy or not self._llm.is_configured():
-            return
-        if (time.time() - self._last_proactive_t) < _PROACTIVE_COOLDOWN_S:
+        if not self._llm.is_configured():
             return
         kind = detector.classify_segment(text)
-        if not kind or text == self._last_trigger:
+        if not kind:
             return
-        self._last_proactive_t = time.time()
-        self._last_trigger = text
+        if not self._proactive_gate.should_fire(text, busy=self._proactive_busy):
+            return
         self._proactive_busy = True
 
         worker = ProactiveWorker(self._assistant, text, self._buffer.recent_text(), kind)
@@ -293,6 +301,7 @@ class AppController:
         thread.started.connect(worker.run)
         worker.done.connect(self._on_proactive_done)
         worker.done.connect(lambda *_: self._end_proactive(thread, worker))
+        worker.failed.connect(lambda m: self._notify_bg_error("proactive", f"Sugerencias: {m}"))
         worker.failed.connect(lambda *_: self._end_proactive(thread, worker))
         self._proactive_jobs.append((thread, worker))
         thread.start()
@@ -327,14 +336,10 @@ class AppController:
         self._spawn_catchup(context, auto=False)
 
     def _maybe_focus(self, text: str):
-        if self._focus_busy or not self._llm.is_configured():
+        if not self._llm.is_configured():
             return
-        if (time.time() - self._last_focus_t) < _FOCUS_COOLDOWN_S:
+        if not self._focus_gate.should_fire(text, busy=self._focus_busy):
             return
-        if text == self._last_focus_trigger:
-            return
-        self._last_focus_t = time.time()
-        self._last_focus_trigger = text
         self._focus_busy = True
         self._spawn_catchup(self._buffer.recent_text(seconds=30), auto=True)
 
@@ -345,7 +350,8 @@ class AppController:
         thread.started.connect(worker.run)
         worker.done.connect(lambda t: self._on_catchup_done(t, auto))
         worker.done.connect(lambda *_: self._end_catchup(thread, worker, auto))
-        worker.failed.connect(lambda m: None if auto else self._overlay.show_toast(m))
+        worker.failed.connect(lambda m: (self._notify_bg_error("focus", f"Modo focus: {m}")
+                                         if auto else self._overlay.show_toast(m)))
         worker.failed.connect(lambda *_: self._end_catchup(thread, worker, auto))
         self._catchup_jobs.append((thread, worker))
         thread.start()
@@ -589,12 +595,8 @@ class AppController:
             return
         self._log_qa_safe(question, answer)
         self._history.append((question, answer))
-        self._history = self._history[-_HISTORY_MAX_TURNS:]
-        # Recorte adicional por caracteres: descarta los turnos más antiguos hasta caber.
-        total = sum(len(q) + len(a) for q, a in self._history)
-        while len(self._history) > 1 and total > _HISTORY_MAX_CHARS:
-            q, a = self._history.pop(0)
-            total -= len(q) + len(a)
+        self._history = decision.trim_history(
+            self._history, _HISTORY_MAX_TURNS, _HISTORY_MAX_CHARS)
 
     def _on_new_conversation(self):
         """Vacía la memoria conversacional (no la transcripción de la clase)."""

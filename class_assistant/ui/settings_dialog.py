@@ -211,6 +211,26 @@ class SettingsDialog(_DarkDialog):
         v.addWidget(self._cap("URL base (solo OpenAI-compatible)"))
         v.addWidget(self._vis_url)
 
+        # ── Historial de clases ──
+        v.addWidget(self._section("💾  Historial de clases"))
+        self._sessions_enabled = QCheckBox(
+            "Guardar cada clase (transcripción y preguntas) en mi equipo")
+        self._sessions_enabled.setChecked(bool(settings.get("sessions_enabled", True)))
+        self._sessions_enabled.setStyleSheet("QCheckBox { color: #cdd6e0; font-size: 12px; }")
+        v.addWidget(self._sessions_enabled)
+        self._retention = QSpinBox()
+        self._retention.setRange(0, 3650)
+        self._retention.setSuffix(" días")
+        self._retention.setSpecialValueText("Conservar todo")
+        self._retention.setValue(int(settings.get("session_retention_days", 90) or 0))
+        v.addWidget(self._cap("Borrar automáticamente las clases guardadas con más de… "
+                              "(en 0: conservar todo)"))
+        v.addWidget(self._retention)
+        wipe = QPushButton("Borrar todo el historial…")
+        wipe.setFocusPolicy(Qt.NoFocus)
+        wipe.clicked.connect(self._on_wipe_history)
+        v.addWidget(wipe)
+
         # ── Actualizaciones ──
         v.addWidget(self._section("🔄  Actualizaciones"))
         self._update_check = QCheckBox("Buscar actualizaciones automáticamente")
@@ -313,6 +333,21 @@ class SettingsDialog(_DarkDialog):
             self._stt_model.setText(model)
 
 
+    def _on_wipe_history(self):
+        from PyQt5.QtWidgets import QMessageBox
+
+        from class_assistant import session_store
+        resp = QMessageBox.question(
+            self, "Borrar historial",
+            "Se borrarán TODAS las clases guardadas (transcripciones, preguntas y "
+            "resúmenes). Los .md que hayas exportado no se tocan.\n\n¿Continuar?",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+        if resp != QMessageBox.Yes:
+            return
+        n = session_store.delete_all_sessions()
+        QMessageBox.information(self, "Historial borrado",
+                                f"Se borraron {n} clase(s) guardada(s).")
+
     def _on_save(self):
         s = self._settings
         s.set("audio_device_index", self._out.currentData())
@@ -336,6 +371,8 @@ class SettingsDialog(_DarkDialog):
         s.set("vision_api_key", self._vis_key.text().strip())
         s.set("vision_model", self._vis_model.text().strip() or "gemini-2.5-flash")
         s.set("vision_base_url", self._vis_url.text().strip())
+        s.set("sessions_enabled", self._sessions_enabled.isChecked())
+        s.set("session_retention_days", int(self._retention.value()))
         s.set("update_check_enabled", self._update_check.isChecked())
         if any(err == "no_cifrada" for err in s.secret_errors().values()):
             from PyQt5.QtWidgets import QMessageBox
