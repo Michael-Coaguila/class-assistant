@@ -1,0 +1,116 @@
+"""retrieval.py — Búsqueda local en el material del curso (BM25, fase 3).
+
+Hasta ahora el material entraba al LLM por "stuffing": los primeros 6000
+caracteres y el resto truncado. Con material largo (un sílabo + 2 PDFs) eso
+significa responder con el índice del documento en vez del capítulo relevante.
+
+Aquí se trocea el material en fragmentos (~500 caracteres, por párrafos, con una
+frase de solape para no cortar ideas) y se rankean con BM25 (rank-bm25: puro
+Python, cero peso en el instalador) usando como consulta la pregunta del alumno
+o las últimas líneas de la clase. La normalización es deliberadamente simple
+para español: minúsculas, sin tildes y sin palabras vacías frecuentes.
+"""
+
+import re
+import unicodedata
+
+_CHUNK_TARGET = 500     # tamaño objetivo por fragmento (caracteres)
+_CHUNK_MAX = 800        # tope duro: un párrafo enorme se parte por frases
+
+# Palabras vacías mínimas del español: las justas para que BM25 no rankee por
+# "de/la/que". Una lista larga no mejora el ranking y sí arriesga borrar señal.
+_STOPWORDS = frozenset(
+    ("a al algo como con cual cuando de del donde el ella ellas ellos en entre era eran "
+     "es esa ese eso esta este esto hay la las le les lo los mas más mi muy no nos o os "
+     "para pero por que qué se sin sobre son su sus también te tiene tienen tu un una "
+     "unas unos y ya").split())
+
+
+def normalize_tokens(text: str) -> list:
+    """Minúsculas, sin tildes (NFKD; la ñ también cae a n — da igual: consulta y
+    material se normalizan IGUAL), tokens alfanuméricos, sin stopwords ni tokens de
+    1 carácter. "Máscara de subred" → ["mascara", "subred"]."""
+    text = unicodedata.normalize("NFKD", (text or "").lower())
+    text = "".join(c for c in text if not unicodedata.combining(c))
+    return [t for t in re.split(r"[^a-z0-9]+", text)
+            if len(t) > 1 and t not in _STOPWORDS]
+
+
+def _sentences(text: str) -> list:
+    """Corte por frases tosco pero suficiente para el solape (., ?, !, saltos)."""
+    parts = re.split(r"(?<=[.!?])\s+|\n+", text)
+    return [p.strip() for p in parts if p.strip()]
+
+
+def chunk_text(text: str, source: str = "") -> list:
+    """Trocea un texto en fragmentos [{"source", "text"}] de ~_CHUNK_TARGET chars.
+
+    Se agrupan párrafos completos mientras quepan; un párrafo que excede el tope
+    se parte por frases. Cada fragmento arrastra la última frase del anterior
+    (solape) para que una idea cortada siga encontrable desde ambos lados."""
+    text = (text or "").strip()
+    if not text:
+        return []
+    # Párrafos por líneas en blanco; los PDF suelen venir con saltos simples, así
+    # que un "párrafo" gigante sin líneas en blanco se subdivide por frases abajo.
+    paragraphs = [p.strip() for p in re.split(r"\n\s*\n", text) if p.strip()]
+    units = []
+    for p in paragraphs:
+        if len(p) <= _CHUNK_MAX:
+            units.append(p)
+        else:
+            acc = ""
+            for s in _sentences(p):
+                if acc and len(acc) + len(s) + 1 > _CHUNK_TARGET:
+                    units.append(acc)
+                    acc = s
+                else:
+                    acc = f"{acc} {s}".strip()
+            if acc:
+                units.append(acc)
+
+    chunks, acc = [], ""
+    for u in units:
+        if acc and len(acc) + len(u) + 1 > _CHUNK_TARGET:
+            chunks.append(acc)
+            tail = _sentences(acc)
+            acc = (tail[-1] + "\n" if tail else "") + u   # solape: última frase
+        else:
+            acc = f"{acc}\n{u}".strip() if acc else u
+    if acc:
+        chunks.append(acc)
+    return [{"source": source, "text": c} for c in chunks]
+
+
+class MaterialIndex:
+    """Índice BM25 sobre los fragmentos del material. Inmutable: el material
+    cambia poco y CourseContext lo reconstruye (perezosamente) al cambiar."""
+
+    def __init__(self, chunks: list):
+        self._chunks = list(chunks)
+        self._bm25 = None
+        tokenized = [normalize_tokens(c["text"]) for c in self._chunks]
+        # BM25Okapi divide por el nº de documentos: no acepta corpus vacío.
+        if any(tokenized):
+            from rank_bm25 import BM25Okapi
+            self._bm25 = BM25Okapi(tokenized)
+
+    def __len__(self):
+        return len(self._chunks)
+
+    def search(self, query: str, top_k: int = 6) -> list:
+        """Fragmentos más relevantes para la consulta (score > 0), en orden."""
+        tokens = normalize_tokens(query)
+        if self._bm25 is None or not tokens:
+            return []
+        scores = self._bm25.get_scores(tokens)
+        ranked = sorted(range(len(scores)), key=lambda i: scores[i], reverse=True)
+        return [self._chunks[i] for i in ranked[:top_k] if scores[i] > 0]
+
+
+def build_index(pasted: str, docs: list) -> MaterialIndex:
+    """Índice del material completo: texto pegado + documentos [{"name","text"}]."""
+    chunks = chunk_text(pasted, source="Notas del curso")
+    for d in docs:
+        chunks += chunk_text(d.get("text", ""), source=f"Documento «{d.get('name', '')}»")
+    return MaterialIndex(chunks)

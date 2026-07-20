@@ -22,15 +22,17 @@ import logging
 import os
 import threading
 
+from class_assistant import retrieval
 from class_assistant.settings import _data_path
 
 _log = logging.getLogger(__name__)
 
 _MATERIAL_FILE = "class_assistant_course.json"
 _STT_PROMPT_CAP = 900        # ~150 tokens, bajo el límite ~224 del initial_prompt de Whisper
-_LLM_CONTEXT_CAP = 6000      # tope del bloque que se inyecta al LLM (v1: stuffing)
+_LLM_CONTEXT_CAP = 6000      # tope del bloque que se inyecta al LLM
 _DOC_TEXT_CAP = 20000        # texto guardado por documento (acota memoria/disco)
 _MAX_DOCS = 25               # nº máximo de documentos guardados
+_RETRIEVAL_TOP_K = 6         # fragmentos BM25 por consulta (antes del recorte por chars)
 
 
 def _extract_text(path: str) -> str:
@@ -57,6 +59,7 @@ class CourseContext:
         self._lock = threading.Lock()
         self._pasted = ""
         self._docs = []   # [{"name": str, "text": str}]
+        self._index = None   # índice BM25 perezoso; None = pendiente de (re)construir
         self._load()
 
     # ── Persistencia del material largo ──────────────────────────────────────────
@@ -75,6 +78,7 @@ class CourseContext:
         with self._lock:
             self._pasted = pasted
             self._docs = docs
+            self._index = None   # el material cambió: reindexar en el próximo uso
 
     def _save(self):
         with self._lock:
@@ -112,6 +116,7 @@ class CourseContext:
     def set_pasted_text(self, text: str):
         with self._lock:
             self._pasted = (text or "").strip()
+            self._index = None
         self._save()
 
     def doc_names(self):
@@ -131,17 +136,20 @@ class CourseContext:
             docs = [d for d in self._docs if d["name"] != name]
             docs.append({"name": name, "text": text})
             self._docs = docs[-_MAX_DOCS:]
+            self._index = None
         self._save()
         return name
 
     def remove_document(self, name: str):
         with self._lock:
             self._docs = [d for d in self._docs if d["name"] != name]
+            self._index = None
         self._save()
 
     def clear_documents(self):
         with self._lock:
             self._docs = []
+            self._index = None
         self._save()
 
     # ── Salidas para STT y LLM ───────────────────────────────────────────────────
@@ -161,7 +169,25 @@ class CourseContext:
         out += [t.strip() for t in self.terms.split(",") if t.strip()]
         return out
 
-    def llm_context(self, max_chars=_LLM_CONTEXT_CAP) -> str:
+    def _get_index(self):
+        """Índice BM25 del material, construido perezosamente y cacheado. La
+        construcción ocurre FUERA del lock (puede tardar con PDFs grandes); si dos
+        workers indexan a la vez, gana el último — mismo resultado, trabajo doble
+        una única vez."""
+        with self._lock:
+            if self._index is not None:
+                return self._index
+            pasted = self._pasted
+            docs = list(self._docs)
+        index = retrieval.build_index(pasted, docs)
+        with self._lock:
+            self._index = index
+        return index
+
+    def llm_context(self, query=None, max_chars=_LLM_CONTEXT_CAP) -> str:
+        """Bloque de contexto para el LLM. Con `query` (la pregunta del alumno o las
+        últimas líneas de la clase) y material que NO cabe entero, se seleccionan los
+        fragmentos más relevantes por BM25 en vez de truncar los primeros N chars."""
         # Instantánea coherente: fija tema/términos/material UNA vez, para que el GUI no
         # los cambie a mitad de construir el bloque (mezclando valores viejos y nuevos).
         folder, topic, terms = self.folder, self.topic, self.terms
@@ -175,10 +201,34 @@ class CourseContext:
             chunks.append(f"Tema de la clase: {topic}")
         if terms:
             chunks.append(f"Términos clave: {terms}")
+        header_len = sum(len(c) + 2 for c in chunks)
+
+        material = []
         if pasted:
-            chunks.append("Notas del curso:\n" + pasted)
+            material.append("Notas del curso:\n" + pasted)
         for d in docs:
-            chunks.append(f"Documento «{d['name']}»:\n{d['text']}")
+            material.append(f"Documento «{d['name']}»:\n{d['text']}")
+        material_len = sum(len(m) + 2 for m in material)
+
+        if material and header_len + material_len > max_chars and (query or "").strip():
+            # Material largo + consulta: retrieval en vez de truncado ciego.
+            hits = self._get_index().search(query, top_k=_RETRIEVAL_TOP_K)
+            budget = max_chars - header_len
+            picked = []
+            for h in hits:
+                frag = f"{h['source']} (fragmento relevante):\n{h['text']}"
+                if budget - len(frag) - 2 < 0:
+                    break
+                picked.append(frag)
+                budget -= len(frag) + 2
+            if picked:
+                chunks += picked
+                chunks.append("[…mostrando solo los fragmentos del material más "
+                              "relevantes para la consulta…]")
+                return "\n\n".join(chunks).strip()
+            # Sin resultados (consulta sin señal): caer al stuffing de siempre.
+
+        chunks += material
         block = "\n\n".join(chunks).strip()
         if len(block) > max_chars:
             block = block[:max_chars] + "\n[…material truncado…]"

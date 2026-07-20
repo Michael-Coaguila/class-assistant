@@ -2,18 +2,27 @@
 detector.py — Detecta momentos clave en la transcripción (Etapa 1: heurísticas baratas).
 
 Se ejecuta sobre cada línea final de la transcripción. Devuelve:
-  · "pregunta"  → el profesor parece estar preguntando algo
+  · "pregunta"  → el profesor claramente pregunta (puntuación o frase de aula)
   · "concepto"  → el profesor introduce/define un concepto
+  · "dudoso"    → PODRÍA ser pregunta (arranque interrogativo, coletilla "…verdad"),
+                  pero sin señal fuerte: el controller lo confirma con el modelo
+                  rápido (Etapa 2, assistant.classify_snippet) antes de sugerir
   · None        → nada relevante
 
-Es a propósito barato (sin LLM): el controlador solo dispara una respuesta proactiva
-cuando esto devuelve algo, con anti-spam. La Etapa 2 (un clasificador con el modelo
-rápido para los casos dudosos) es una mejora posterior.
+Es a propósito barato (sin LLM): los casos seguros disparan directo a coste cero;
+solo los dudosos pagan una llamada mínima (una palabra de salida) al modelo rápido.
 """
 
 
+import unicodedata
+
+
 def _norm(text: str) -> str:
-    return (text or "").lower().strip()
+    """Minúsculas, sin tildes: Whisper a veces omite las tildes ("cuanto vale…"),
+    y las frases patrón deben matchear igual. Las constantes de abajo pasan por
+    la misma normalización al cargar el módulo."""
+    t = unicodedata.normalize("NFKD", (text or "").lower().strip())
+    return "".join(c for c in t if not unicodedata.combining(c))
 
 
 # ════════════════════════════════════════════════════════════════════════════
@@ -41,6 +50,15 @@ _CONCEPT_PHRASES = (
     "se llama", "se define", "se conoce como", "conocido como", "el concepto de",
     "lo que significa", "se denomina",
 )
+# Coletillas de pregunta al final de la frase ("…verdad", "…cierto", "…o no"): Whisper
+# pierde el "¿?" y estas quedan como único rastro. Señal débil → "dudoso".
+_TAG_ENDINGS = (" verdad", " cierto", " o no")
+
+# Las frases patrón se comparan contra texto NORMALIZADO (sin tildes): normalizarlas
+# aquí una vez mantiene las constantes de arriba legibles con su ortografía real.
+_ASK_PHRASES = tuple(_norm(p) for p in _ASK_PHRASES)
+_INTERROGATIVE_STARTS = tuple(_norm(p) for p in _INTERROGATIVE_STARTS)
+_CONCEPT_PHRASES = tuple(_norm(p) for p in _CONCEPT_PHRASES)
 
 
 def classify_segment(text: str):
@@ -53,10 +71,14 @@ def classify_segment(text: str):
     # Pregunta por frases típicas de aula
     if any(p in t for p in _ASK_PHRASES):
         return "pregunta"
-    # Pregunta por arrancar con un interrogativo
-    if any(t.startswith(w + " ") for w in _INTERROGATIVE_STARTS):
-        return "pregunta"
     # Concepto introducido/definido
     if any(p in t for p in _CONCEPT_PHRASES):
         return "concepto"
+    # Señales DÉBILES de pregunta (sin puntuación ni frase de aula): arranque con
+    # interrogativo o coletilla al final. Antes disparaban directo y generaban falsos
+    # positivos ("cómo les decía…" no es una pregunta); ahora las confirma el LLM.
+    if any(t.startswith(w + " ") for w in _INTERROGATIVE_STARTS):
+        return "dudoso"
+    if any(t.endswith(e) for e in _TAG_ENDINGS):
+        return "dudoso"
     return None

@@ -228,7 +228,28 @@ class SummaryWorker(QObject):
             self.failed.emit(f"Error inesperado: {e}")
 
 
-# ── Worker de explicación de diapositiva (visión) ─────────────────────────────────
+# ── Worker de clasificación (Etapa 2 del detector) ────────────────────────────────
+class ClassifyWorker(QObject):
+    """Confirma o descarta un caso DUDOSO de la heurística con el modelo rápido
+    (salida de una palabra). Emite (kind, trigger): kind "" = nada relevante."""
+    done = pyqtSignal(str, str)
+    failed = pyqtSignal(str)
+
+    def __init__(self, assistant, trigger, context):
+        super().__init__()
+        self._assistant = assistant
+        self._trigger = trigger
+        self._context = context
+
+    def run(self):
+        try:
+            kind = self._assistant.classify_snippet(self._trigger, self._context)
+            self.done.emit(kind or "", self._trigger)
+        except Exception as e:  # noqa: BLE001
+            self.failed.emit(str(e))
+
+
+# ── Worker de explicación de diapositiva (OCR local + visión) ─────────────────────
 class SlideWorker(QObject):
     done = pyqtSignal(str)
     failed = pyqtSignal(str)
@@ -240,8 +261,17 @@ class SlideWorker(QObject):
         self._context = context
 
     def run(self):
+        # OCR local primero (rápido, gratis): mejora la lectura de texto pequeño del
+        # LLM de visión y habilita el modo sin visión. Nunca rompe el flujo.
+        ocr_text = ""
         try:
-            self.done.emit(self._assistant.explain_slide(self._image, self._context) or "")
+            from class_assistant import ocr
+            ocr_text = ocr.ocr_image_b64((self._image or {}).get("data", ""))
+        except Exception as e:  # noqa: BLE001
+            _log.info("OCR de diapositiva falló (se sigue sin él): %s", e)
+        try:
+            self.done.emit(self._assistant.explain_slide(
+                self._image, self._context, ocr_text=ocr_text) or "")
         except Exception as e:  # noqa: BLE001
             self.failed.emit(str(e))
 
