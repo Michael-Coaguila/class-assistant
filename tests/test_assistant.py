@@ -80,3 +80,41 @@ def test_build_messages_without_slide_stays_plain_text():
     a = _mk()
     msgs = a._build_messages("hola", "ctx", history=None, slide=None)
     assert isinstance(msgs[-1]["content"], str)
+
+
+# ── classify_snippet (Etapa 2 del detector) ──────────────────────────────────
+
+class _FakeLLM:
+    """LLM falso: devuelve una respuesta fija y registra la última llamada."""
+
+    def __init__(self, reply):
+        self._reply = reply
+        self.last = None
+
+    def is_configured(self):
+        return True
+
+    def complete(self, system, messages, max_tokens=400, model=None, deep=False,
+                 timeout=None):
+        self.last = {"system": system, "messages": messages, "max_tokens": max_tokens}
+        return self._reply
+
+
+def test_classify_snippet_normaliza_la_salida():
+    a = Assistant(_FakeLLM("Pregunta."), course=None)
+    assert a.classify_snippet("cómo se resuelve esto", "ctx") == "pregunta"
+    a = Assistant(_FakeLLM("  concepto"), course=None)
+    assert a.classify_snippet("esto se denomina x", "ctx") == "concepto"
+
+
+def test_classify_snippet_nada_o_basura_da_vacio():
+    for reply in ("nada", "NADA.", "no lo sé", ""):
+        a = Assistant(_FakeLLM(reply), course=None)
+        assert a.classify_snippet("frase", "ctx") == ""
+
+
+def test_classify_snippet_es_barato():
+    llm = _FakeLLM("pregunta")
+    Assistant(llm, course=None).classify_snippet("frase", "contexto de la clase")
+    assert llm.last["max_tokens"] <= 8            # salida de una palabra, no un párrafo
+    assert "frase" in llm.last["messages"][0]["content"]

@@ -19,6 +19,7 @@ from class_assistant.llm_client import LLMClient
 from class_assistant.transcript_buffer import TranscriptBuffer
 from class_assistant.workers import (
     CatchupWorker,
+    ClassifyWorker,
     ProactiveWorker,
     SlideWorker,
     SpeechGate,
@@ -294,7 +295,41 @@ class AppController:
         if not self._proactive_gate.should_fire(text, busy=self._proactive_busy):
             return
         self._proactive_busy = True
+        if kind == "dudoso":
+            # Etapa 2: el modelo rápido confirma antes de sugerir (una palabra de
+            # salida; el gate ya limita la frecuencia, así que el coste es mínimo).
+            self._spawn_classify(text)
+        else:
+            self._spawn_proactive(text, kind)
 
+    def _spawn_classify(self, text):
+        worker = ClassifyWorker(self._assistant, text, self._buffer.recent_text(seconds=30))
+        thread = QThread()
+        worker.moveToThread(thread)
+        thread.started.connect(worker.run)
+        worker.done.connect(self._on_classified)
+        worker.done.connect(lambda *_: self._end_job_only(thread, worker))
+        worker.failed.connect(self._on_classify_failed)
+        worker.failed.connect(lambda *_: self._end_job_only(thread, worker))
+        self._proactive_jobs.append((thread, worker))
+        thread.start()
+
+    def _on_classified(self, kind: str, trigger: str):
+        if kind:
+            self._spawn_proactive(trigger, kind)   # sigue "busy" hasta que responda
+        else:
+            self._proactive_busy = False           # falso positivo: liberar sin sugerir
+
+    def _on_classify_failed(self, msg: str):
+        self._proactive_busy = False
+        self._notify_bg_error("proactive", f"Sugerencias: {msg}")
+
+    def _end_job_only(self, thread, worker):
+        """Retira un hilo auxiliar sin tocar el candado busy (lo gestiona el flujo)."""
+        self._proactive_jobs = [(t, w) for (t, w) in self._proactive_jobs if t is not thread]
+        self._retire(thread, worker)
+
+    def _spawn_proactive(self, text, kind):
         worker = ProactiveWorker(self._assistant, text, self._buffer.recent_text(), kind)
         thread = QThread()
         worker.moveToThread(thread)
@@ -437,10 +472,20 @@ class AppController:
             self._overlay.show_toast("Espera: aún estoy analizando la anterior.", "warn")
             return
         if not self._assistant.has_vision():
-            self._overlay.show_toast(
-                "Para explicar diapositivas configura el proveedor de VISIÓN en ⚙ "
-                "(DeepSeek no acepta imágenes; Google Gemini tiene nivel gratuito).", "warn")
-            return
+            # Sin proveedor de visión aún se puede: el OCR local de Windows lee el
+            # texto de la diapositiva y el LLM de texto la explica con él.
+            from class_assistant import ocr
+            if not ocr.is_available():
+                self._overlay.show_toast(
+                    "Para explicar diapositivas configura el proveedor de VISIÓN en ⚙ "
+                    "(DeepSeek no acepta imágenes; Google Gemini tiene nivel gratuito).",
+                    "warn")
+                return
+            if not self._llm.is_configured():
+                self._overlay.show_toast(
+                    "Configura tu LLM en Configuración (⚙) para explicar diapositivas.",
+                    "warn")
+                return
         try:
             from class_assistant import slide_utils
             image = slide_utils.qimage_to_jpeg_b64(pix.toImage())

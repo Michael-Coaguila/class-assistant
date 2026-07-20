@@ -113,6 +113,17 @@ SYSTEM_PROMPT_SLIDE = (
 # System prompt del GENERADOR DE TÉRMINOS: a partir del nombre del curso, propone el
 # vocabulario técnico para sesgar la transcripción (hotwords de Whisper / keyterm) hacia
 # las palabras correctas. Salida ESTRICTA (solo la lista) para poder parsearla en chips.
+# System prompt del CLASIFICADOR (Etapa 2 del detector): confirma o descarta los casos
+# DUDOSOS de la heurística barata (detector.py) con el modelo rápido. Salida cerrada de
+# una palabra y max_tokens mínimo: cuesta casi nada y evita sugerencias fuera de lugar.
+SYSTEM_PROMPT_CLASSIFY = (
+    "Clasificas fragmentos de la transcripción en vivo de una clase (la transcripción "
+    "suele perder los signos de interrogación). Responde EXACTAMENTE una palabra:\n"
+    "pregunta — el profesor pregunta o pide algo a los alumnos\n"
+    "concepto — el profesor define o introduce un concepto\n"
+    "nada — cualquier otra cosa (avisos, anécdotas, continuación del tema)"
+)
+
 SYSTEM_PROMPT_TERMS = (
     "Eres un experto que prepara el VOCABULARIO de una clase para mejorar la transcripción "
     "automática (sesgar el reconocedor de voz hacia los términos correctos). Dado el nombre "
@@ -137,16 +148,25 @@ class Assistant:
         # texto, así que las diapositivas van a un proveedor con visión (p. ej. Gemini).
         self._vision_llm = vision_llm
 
-    def _course_prefix(self) -> str:
+    def _course_prefix(self, query=None) -> str:
+        """`query` (la pregunta del alumno o lo último dicho en clase) permite que, con
+        material largo, el contexto traiga los fragmentos RELEVANTES vía BM25 en vez de
+        los primeros 6000 caracteres (ver course_context.llm_context)."""
         if self._course is not None and self._course.has_content():
             return ("Material y contexto del curso (úsalo para responder con precisión):\n"
-                    f"\"\"\"\n{self._course.llm_context()}\n\"\"\"\n\n")
+                    f"\"\"\"\n{self._course.llm_context(query=query)}\n\"\"\"\n\n")
         return ""
+
+    @staticmethod
+    def _tail(text, max_chars=400) -> str:
+        """Últimos caracteres de la transcripción: la consulta de retrieval para los
+        flujos sin pregunta explícita (proactivo, rescate, diapositivas)."""
+        return (text or "").strip()[-max_chars:]
 
     def _build_user_message(self, question: str, context: str) -> str:
         ctx = (context or "").strip() or "(aún no hay transcripción de la clase)"
         return (
-            f"{self._course_prefix()}"
+            f"{self._course_prefix(query=question)}"
             f"Contexto reciente de la clase (transcripción en vivo):\n"
             f'"""\n{ctx}\n"""\n\n'
             f"Pregunta del estudiante: {question}"
@@ -199,27 +219,59 @@ class Assistant:
     def has_vision(self) -> bool:
         return self._vision_llm is not None and self._vision_llm.is_configured()
 
-    def explain_slide(self, image, context, max_tokens=1500, timeout=60) -> str:
+    def explain_slide(self, image, context, ocr_text="", max_tokens=1500, timeout=60) -> str:
         """Explica la diapositiva capturada (imagen en formato neutro de llm_client)
-        anclándola en la transcripción reciente. Usa el cliente de VISIÓN."""
-        llm = self._vision_llm if self.has_vision() else self._llm
+        anclándola en la transcripción reciente. Usa el cliente de VISIÓN; `ocr_text`
+        (texto local de Windows.Media.Ocr) mejora la lectura de texto pequeño y, si NO
+        hay proveedor de visión, permite explicar la diapositiva solo con el texto."""
         ctx = (context or "").strip() or "(aún no hay transcripción de la clase)"
+        ocr_text = (ocr_text or "").strip()
         text = (
-            f"{self._course_prefix()}"
+            f"{self._course_prefix(query=ocr_text or self._tail(ctx))}"
             f"Transcripción reciente de la clase:\n\"\"\"\n{ctx}\n\"\"\"\n\n"
-            f"Explica la diapositiva capturada."
         )
-        return llm.complete(
+        if ocr_text:
+            text += (f"Texto extraído de la diapositiva por OCR local (fiable para "
+                     f"texto pequeño):\n\"\"\"\n{ocr_text[:2000]}\n\"\"\"\n\n")
+        text += "Explica la diapositiva capturada."
+        if self.has_vision():
+            return self._vision_llm.complete(
+                SYSTEM_PROMPT_SLIDE,
+                [{"role": "user", "content": [{"type": "text", "text": text}, image]}],
+                max_tokens=max_tokens, deep=False, timeout=timeout)
+        if ocr_text:
+            # Sin proveedor de visión: el LLM de texto explica a partir del OCR.
+            return self._llm.complete(
+                SYSTEM_PROMPT_SLIDE + "\n(No ves la imagen: explica a partir del texto "
+                "OCR de la diapositiva y del contexto.)",
+                [{"role": "user", "content": text}],
+                max_tokens=max_tokens, deep=False, timeout=timeout)
+        return self._llm.complete(
             SYSTEM_PROMPT_SLIDE,
             [{"role": "user", "content": [{"type": "text", "text": text}, image]}],
             max_tokens=max_tokens, deep=False, timeout=timeout)
 
     # ── Modo proactivo (Fase 3) ──────────────────────────────────────────────
+    def classify_snippet(self, snippet, context="") -> str:
+        """Etapa 2 del detector: el modelo rápido confirma o descarta un caso DUDOSO
+        de la heurística. Devuelve "pregunta", "concepto" o "" (nada/ilegible)."""
+        msg = (f"Últimas líneas de la clase:\n\"\"\"\n{self._tail(context)}\n\"\"\"\n\n"
+               f"Fragmento a clasificar: \"{snippet}\"")
+        raw = (self._llm.complete(
+            SYSTEM_PROMPT_CLASSIFY,
+            [{"role": "user", "content": msg}],
+            max_tokens=5, deep=False) or "").strip().strip('."«»\'').lower()
+        if raw.startswith("pregunta"):
+            return "pregunta"
+        if raw.startswith("concepto"):
+            return "concepto"
+        return ""
+
     def answer_proactive(self, trigger, context, kind="pregunta", max_tokens=256) -> str:
         ctx = (context or "").strip() or "(sin contexto)"
         que = "hizo esta pregunta" if kind == "pregunta" else "introdujo este concepto"
         msg = (
-            f"{self._course_prefix()}"
+            f"{self._course_prefix(query=trigger)}"
             f"El profesor {que}: \"{trigger}\"\n\n"
             f"Contexto reciente de la clase:\n\"\"\"\n{ctx}\n\"\"\"\n\n"
             f"Responde directamente (dale el contenido al estudiante) en 1-3 frases."
@@ -236,7 +288,7 @@ class Assistant:
                  "que el estudiante deba responder, contesta EXACTAMENTE: NADA"
                  if auto else "")
         msg = (
-            f"{self._course_prefix()}"
+            f"{self._course_prefix(query=self._tail(ctx))}"
             f"Transcripción reciente de la clase:\n\"\"\"\n{ctx}\n\"\"\"\n\n"
             f"Responde directamente lo último que preguntó o planteó el profesor "
             f"(dale el contenido).{extra}"

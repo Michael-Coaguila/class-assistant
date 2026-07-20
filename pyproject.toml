@@ -25,9 +25,11 @@ dependencies = [
     # distribuible bajo el límite de 2 GB por asset de GitHub Releases.
     "torch>=2.0",
     "torchaudio>=2.0",
-    # ── Material del curso: extracción de documentos ─────────────────────────
+    # ── Material del curso: extracción de documentos y retrieval ─────────────
     "pypdf>=4.0",           # extraer texto de PDF
     "python-docx>=1.1",     # extraer texto de Word (.docx)
+    "rank-bm25>=0.2.2",     # búsqueda local BM25 del material (puro Python, sin peso)
+    "winsdk>=1.0.0b10",     # OCR nativo de Windows (Windows.Media.Ocr) para diapositivas
     # ── Actualizaciones ──────────────────────────────────────────────────────
     "pynacl>=1.5",          # verificación ed25519 del manifest de releases
 ]
