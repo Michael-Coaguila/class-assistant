@@ -23,4 +23,8 @@ jobs:
         run: uv run ruff check .
 
       - name: Tests
+        env:
+          # pytest-qt crea una QApplication; en el runner sin escritorio
+          # el backend offscreen evita fallos de plataforma gráfica.
+          QT_QPA_PLATFORM: offscreen
         run: uv run pytest -q

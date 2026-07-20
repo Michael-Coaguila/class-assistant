@@ -35,6 +35,7 @@ dependencies = [
 [dependency-groups]
 dev = [
     "pytest>=7.0",
+    "pytest-qt>=4.5.0",
     "ruff>=0.8",
 ]
 
@@ -55,6 +56,9 @@ torchaudio = { index = "pytorch-cpu" }
 # Permite que los tests en tests/ importen los módulos del proyecto (raíz en el path).
 pythonpath = ["."]
 testpaths = ["tests"]
+# pytest-qt NO se autocarga: importaría PyQt5 antes que torch y rompería las DLLs
+# en Windows (WinError 1114). conftest.py precarga las libs nativas y lo carga después.
+addopts = "-p no:pytest-qt"
 
 [tool.ruff]
 line-length = 120

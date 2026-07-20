@@ -206,6 +206,14 @@ class TrayApp:
     def __init__(self, app: QApplication):
         self._app = app
         self._settings = Settings()
+        # Retención del historial: purga las clases más viejas que el límite
+        # configurado (barato: un glob sobre %APPDATA%; jamás tumba el arranque).
+        try:
+            from class_assistant import session_store
+            session_store.purge_old_sessions(
+                self._settings.get("session_retention_days", 90))
+        except Exception:  # noqa: BLE001
+            _log.exception("No se pudo purgar el historial de sesiones")
         self._overlay = AssistantOverlay(self._settings)
         self._controller = AppController(self._overlay, self._settings)
 

@@ -212,3 +212,58 @@ def test_obsidian_frontmatter_escapes_quotes_and_backslash():
     import yaml  # PyYAML está instalado (dependencia de PyQt tooling); round-trip real
     meta = yaml.safe_load(fm.split("---")[1])
     assert meta["curso"] == course and meta["tema"] == topic
+
+
+# ── Retención y borrado del historial (fase 2) ─────────────────────────────────────
+
+def _sesion_con_mtime(tmp_path, rel, age_days):
+    """Crea un .jsonl con la antigüedad pedida (mtime manipulado)."""
+    import time
+    p = tmp_path / rel
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text('{"type":"meta","started":"2020-01-01T00:00:00"}\n', encoding="utf-8")
+    t = time.time() - age_days * 86400
+    os.utime(p, (t, t))
+    return p
+
+
+def test_purge_borra_solo_las_viejas_y_las_carpetas_vacias(tmp_path):
+    vieja = _sesion_con_mtime(tmp_path, "redes/2020-01-01_000000.jsonl", age_days=120)
+    nueva = _sesion_con_mtime(tmp_path, "2026-07-01_100000.jsonl", age_days=5)
+    n = session_store.purge_old_sessions(90, base_dir=str(tmp_path))
+    assert n == 1
+    assert not vieja.exists()
+    assert not vieja.parent.exists()   # la carpeta del curso quedó vacía → fuera
+    assert nueva.exists()
+
+
+def test_purge_cero_conserva_todo(tmp_path):
+    vieja = _sesion_con_mtime(tmp_path, "2020-01-01_000000.jsonl", age_days=2000)
+    assert session_store.purge_old_sessions(0, base_dir=str(tmp_path)) == 0
+    assert session_store.purge_old_sessions(None, base_dir=str(tmp_path)) == 0
+    assert vieja.exists()
+
+
+def test_delete_all_sessions_arrasa_el_historial(tmp_path):
+    _sesion_con_mtime(tmp_path, "redes/a.jsonl", age_days=1)
+    _sesion_con_mtime(tmp_path, "b.jsonl", age_days=1)
+    assert session_store.delete_all_sessions(base_dir=str(tmp_path)) == 2
+    assert list_sessions(base_dir=str(tmp_path)) == []
+
+
+def test_store_desactivado_no_escribe_nada(tmp_path):
+    s = SessionStore(base_dir=str(tmp_path), enabled=False)
+    assert s.start(topic="Redes") is None
+    s.log_transcript("Prof", "hola clase")     # _ensure tampoco debe abrir nada
+    s.log_qa("¿qué es TCP?", "Un protocolo.")
+    assert s.is_open() is False
+    assert list(tmp_path.iterdir()) == []      # ni un archivo creado
+
+
+def test_store_reactivado_vuelve_a_guardar(tmp_path):
+    s = SessionStore(base_dir=str(tmp_path), enabled=False)
+    s.log_transcript("Prof", "no se guarda")
+    s.set_enabled(True)
+    s.log_transcript("Prof", "esto sí")
+    assert s.is_open() is True
+    assert transcript_text(s.path) == "Prof: esto sí"

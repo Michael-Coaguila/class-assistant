@@ -22,6 +22,7 @@ import json
 import logging
 import os
 import re
+import time
 import unicodedata
 from datetime import datetime
 
@@ -90,14 +91,21 @@ class SessionStore:
     """Escritor de la sesión activa. Se abre perezosamente en el primer registro para no
     crear archivos vacíos si el usuario solo abre la app sin escuchar."""
 
-    def __init__(self, base_dir=None):
+    def __init__(self, base_dir=None, enabled=True):
         self._base = base_dir or _data_path(_SESSIONS_DIRNAME)
         self._path = None
         self._started = None
+        self._enabled = bool(enabled)
 
     # ── Ciclo de vida ────────────────────────────────────────────────────────────
     def is_open(self) -> bool:
         return self._path is not None
+
+    def set_enabled(self, enabled: bool):
+        """Con el guardado desactivado no se abren sesiones NUEVAS. Una sesión ya
+        abierta sigue hasta Detener: cortar el archivo a mitad de clase dejaría
+        media clase huérfana en disco."""
+        self._enabled = bool(enabled)
 
     @property
     def path(self):
@@ -106,7 +114,10 @@ class SessionStore:
     def start(self, topic="", course="") -> str:
         """Abre una sesión nueva (cierra implícitamente la anterior). Se guarda en la
         subcarpeta del curso (sessions/<curso>/) y el nombre incluye fecha_hora_tema para
-        que dos clases del mismo día no colisionen. Devuelve la ruta."""
+        que dos clases del mismo día no colisionen. Devuelve la ruta (o None con el
+        guardado desactivado en los ajustes)."""
+        if not self._enabled:
+            return None
         course = (course or "").strip()
         topic = (topic or "").strip()
         folder = os.path.join(self._base, slugify(course)) if course else self._base
@@ -319,3 +330,53 @@ def delete_session(path):
     except Exception as e:  # noqa: BLE001
         _log.warning("No se pudo borrar la sesión %s: %s", path, e)
         return False
+
+
+# ── Retención y borrado del historial (fase 2) ─────────────────────────────────────
+def _remove_empty_course_dirs(base):
+    """Quita las subcarpetas de curso que quedaron vacías tras borrar sesiones."""
+    for entry in glob.glob(os.path.join(base, "*")):
+        if os.path.isdir(entry):
+            try:
+                os.rmdir(entry)   # solo cae si está vacía; con contenido lanza y se ignora
+            except OSError:
+                pass
+
+
+def purge_old_sessions(retention_days, base_dir=None) -> int:
+    """Borra las sesiones más viejas que `retention_days` (0/None = conservar todo).
+
+    Se compara el mtime (no la meta): sobrevive a archivos con la primera línea
+    corrupta y refleja la última escritura real. Devuelve cuántas se borraron."""
+    days = int(retention_days or 0)
+    if days <= 0:
+        return 0
+    base = base_dir or _data_path(_SESSIONS_DIRNAME)
+    cutoff = time.time() - days * 86400
+    removed = 0
+    for path in glob.glob(os.path.join(base, "**", "*.jsonl"), recursive=True):
+        try:
+            if os.path.getmtime(path) < cutoff:
+                os.remove(path)
+                removed += 1
+        except OSError as e:
+            _log.warning("No se pudo purgar la sesión %s: %s", path, e)
+    _remove_empty_course_dirs(base)
+    if removed:
+        _log.warning("Retención: %d clase(s) con más de %d días borradas.", removed, days)
+    return removed
+
+
+def delete_all_sessions(base_dir=None) -> int:
+    """Borra TODO el historial de clases (los .md exportados no se tocan).
+    Devuelve cuántos archivos se borraron."""
+    base = base_dir or _data_path(_SESSIONS_DIRNAME)
+    removed = 0
+    for path in glob.glob(os.path.join(base, "**", "*.jsonl"), recursive=True):
+        try:
+            os.remove(path)
+            removed += 1
+        except OSError as e:
+            _log.warning("No se pudo borrar la sesión %s: %s", path, e)
+    _remove_empty_course_dirs(base)
+    return removed
