@@ -17,10 +17,12 @@ hay que pasar por el instalador completo (el llamador decide cuándo).
 En desarrollo (sin runtime\\RUNTIME_VERSION dos niveles arriba) el updater se
 desactiva solo: el dev nunca se auto-actualiza.
 
-Para pruebas: CLASS_ASSISTANT_UPDATE_URL puede apuntar (http/https/file) a un
-JSON con el formato de /releases/latest de la API de GitHub.
+Para pruebas: CLASS_ASSISTANT_UPDATE_URL puede apuntar a un JSON con el formato
+de /releases/latest de la API de GitHub. Solo se aceptan URLs https; para usar
+http/file en local hay que exportar además CLASS_ASSISTANT_DEV_UPDATES=1.
 """
 
+import base64
 import hashlib
 import json
 import logging
@@ -29,6 +31,7 @@ import re
 import shutil
 import tempfile
 import time
+import urllib.parse
 import urllib.request
 import zipfile
 
@@ -40,6 +43,14 @@ _CHECK_INTERVAL_S = 24 * 3600
 _TIMEOUT_S = 30
 _UA = {"User-Agent": f"class-assistant/{__version__}"}  # la API de GitHub lo exige
 
+# Clave pública ed25519 (hex, 32 bytes) con la que se firma manifest.json de cada
+# release. El sha256 del manifest viaja por el MISMO origen que los binarios, así
+# que solo la firma (cuya clave privada existe únicamente como secret de GitHub
+# Actions) impide que un origen comprometido fabrique un manifest válido.
+# Vacía = verificación desactivada (par de claves aún no generado). Para activarla:
+#   uv run python packaging/sign_manifest.py keygen
+_MANIFEST_PUBKEY_HEX = ""
+
 
 # ── Utilidades ────────────────────────────────────────────────────────────────
 
@@ -49,19 +60,35 @@ def parse_semver(text):
     return tuple(int(g) for g in m.groups()) if m else None
 
 
+def _fetch_bytes(url):
+    req = urllib.request.Request(url, headers=_UA)  # noqa: S310 — esquema validado en _latest_release_url
+    with urllib.request.urlopen(req, timeout=_TIMEOUT_S) as resp:  # noqa: S310
+        return resp.read()
+
+
 def _fetch_json(url):
-    req = urllib.request.Request(url, headers=_UA)
-    with urllib.request.urlopen(req, timeout=_TIMEOUT_S) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+    return json.loads(_fetch_bytes(url).decode("utf-8"))
+
+
+def _manifest_signature_ok(manifest_bytes, sig_bytes):
+    """Verifica la firma ed25519 (base64) de manifest.json con la clave embebida."""
+    try:
+        from nacl.signing import VerifyKey
+        VerifyKey(bytes.fromhex(_MANIFEST_PUBKEY_HEX)).verify(
+            manifest_bytes, base64.b64decode(sig_bytes))
+        return True
+    except Exception as e:
+        _log.warning("updater: firma del manifest inválida: %s", e)
+        return False
 
 
 def _download(url, dest, sha256=None):
     """Descarga a `dest` (vía .part) y verifica sha256 si se da. Lanza si no coincide."""
     os.makedirs(os.path.dirname(dest), exist_ok=True)
     part = dest + ".part"
-    req = urllib.request.Request(url, headers=_UA)
+    req = urllib.request.Request(url, headers=_UA)  # noqa: S310 — esquema validado en _latest_release_url
     h = hashlib.sha256()
-    with urllib.request.urlopen(req, timeout=_TIMEOUT_S) as resp, open(part, "wb") as f:
+    with urllib.request.urlopen(req, timeout=_TIMEOUT_S) as resp, open(part, "wb") as f:  # noqa: S310
         while True:
             chunk = resp.read(1 << 16)
             if not chunk:
@@ -104,7 +131,14 @@ def installed_runtime_version(root):
 def _latest_release_url(settings):
     override = os.environ.get("CLASS_ASSISTANT_UPDATE_URL")
     if override:
-        return override
+        # Solo https: un override http/file serviría un manifest (y sus sha256)
+        # fabricados → ejecución de código. El flag DEV lo permite para pruebas.
+        scheme = urllib.parse.urlparse(override).scheme.lower()
+        if scheme == "https" or os.environ.get("CLASS_ASSISTANT_DEV_UPDATES") == "1":
+            return override
+        _log.warning(
+            "updater: CLASS_ASSISTANT_UPDATE_URL ignorada (esquema %r; solo https, o "
+            "exporta CLASS_ASSISTANT_DEV_UPDATES=1 para pruebas locales)", scheme)
     repo = (settings.get("update_repo") or "").strip()
     if not repo:
         return None
@@ -142,7 +176,14 @@ def check_for_update(settings, force=False):
         if "manifest.json" not in assets:
             _log.warning("updater: release %s sin manifest.json", release.get("tag_name"))
             return None
-        manifest = _fetch_json(assets["manifest.json"])
+        manifest_bytes = _fetch_bytes(assets["manifest.json"])
+        if _MANIFEST_PUBKEY_HEX:
+            sig_url = assets.get("manifest.json.sig")
+            if not sig_url or not _manifest_signature_ok(manifest_bytes, _fetch_bytes(sig_url)):
+                _log.warning("updater: release %s sin firma válida del manifest; se ignora",
+                             release.get("tag_name"))
+                return None
+        manifest = json.loads(manifest_bytes.decode("utf-8"))
         zip_name = manifest.get("app_zip", "")
         installer_name = manifest.get("installer", "")
         return {
@@ -163,6 +204,21 @@ def check_for_update(settings, force=False):
 def _updates_dir():
     base = os.environ.get("LOCALAPPDATA") or tempfile.gettempdir()
     return os.path.join(base, "ClassAssistant", "updates")
+
+
+def _extract_zip_safe(zip_path, target):
+    """Extrae el zip validando cada miembro contra path traversal (zip-slip).
+
+    zipfile no tiene el parámetro `filter` de tarfile: hay que comprobar a mano
+    que la ruta resuelta de cada miembro quede dentro del destino (cubre "../",
+    rutas absolutas y letras de unidad). Lanza ValueError si algo escapa."""
+    base = os.path.realpath(target)
+    with zipfile.ZipFile(zip_path) as zf:
+        for info in zf.infolist():
+            dest = os.path.realpath(os.path.join(base, info.filename))
+            if dest != base and not dest.startswith(base + os.sep):
+                raise ValueError(f"zip inseguro: {info.filename!r} escapa del destino")
+        zf.extractall(target)
 
 
 def stage_app_update(info):
@@ -188,8 +244,7 @@ def stage_app_update(info):
         if os.path.isdir(target):
             shutil.rmtree(target)  # restos de un intento anterior sin .complete
         os.makedirs(target, exist_ok=True)
-        with zipfile.ZipFile(zip_path) as zf:
-            zf.extractall(target)
+        _extract_zip_safe(zip_path, target)
         with open(os.path.join(target, ".complete"), "w", encoding="ascii") as f:
             f.write(info.get("app_zip_sha256") or "ok")
         os.remove(zip_path)

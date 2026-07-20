@@ -64,7 +64,7 @@ class TranscribeWorker(QObject):
         self._running = True
         self._capture = None
 
-    def run(self):
+    def run(self):  # noqa: C901 — bucle central de captura; se descompondrá al añadirle tests (roadmap fase 2)
         try:
             import numpy as np
 

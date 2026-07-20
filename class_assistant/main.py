@@ -231,6 +231,11 @@ class TrayApp:
         self._pending_runtime_update = None
         QTimer.singleShot(10_000, self._updater.start)
 
+        # Aviso de privacidad (una sola vez): el LLM por defecto es un servicio en
+        # la nube; el usuario debe saber qué sale de su equipo antes de la 1ª clase.
+        if not self._settings.get("privacy_notice_ack"):
+            QTimer.singleShot(600, self._show_privacy_notice)
+
     def _build_tray_menu(self):
         menu = QMenu()
         menu.setStyleSheet("""
@@ -266,6 +271,23 @@ class TrayApp:
         self._overlay.activateWindow()
         self._overlay.raise_()
 
+    def _show_privacy_notice(self):
+        from PyQt5.QtWidgets import QMessageBox
+        box = QMessageBox(self._overlay)
+        box.setWindowTitle("Asistente de clase — Privacidad")
+        box.setIcon(QMessageBox.Information)
+        box.setText("Un apunte sobre tu privacidad")
+        box.setInformativeText(
+            "Para responder, el asistente envía la transcripción de la clase, tus "
+            "preguntas y el material del curso al proveedor de IA configurado "
+            "(por defecto DeepSeek, un servicio en la nube).\n\n"
+            "La transcripción de voz a texto se hace en tu PC por defecto; si eliges "
+            "el modo nube, el audio también se envía al proveedor.\n\n"
+            "Las sesiones y resúmenes se guardan solo en tu equipo. Puedes cambiar el "
+            "proveedor o el modo de transcripción en Configuración.")
+        box.exec_()
+        self._settings.set("privacy_notice_ack", True)
+
     # ── Actualizaciones ─────────────────────────────────────────────────────────
     def _on_update_ready(self, version: str):
         self._tray.showMessage(
@@ -300,7 +322,8 @@ class TrayApp:
     def _on_installer_ready(self, path: str):
         def _launch():
             import subprocess
-            subprocess.Popen([path, "/SILENT", "/CURRENTUSER", "/NORESTART"],
+            # Instalador ya verificado por sha256 (y firma del manifest si está activa).
+            subprocess.Popen([path, "/SILENT", "/CURRENTUSER", "/NORESTART"],  # noqa: S603
                              creationflags=subprocess.DETACHED_PROCESS)
         self._app.aboutToQuit.connect(_launch)
         self._quit()

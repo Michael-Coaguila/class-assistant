@@ -43,9 +43,9 @@ class AIError(Exception):
 # ── Transporte ───────────────────────────────────────────────────────────────────
 def _post(url, headers, payload, timeout, stream=False):
     data = json.dumps(payload).encode("utf-8")
-    req = urllib.request.Request(url, data=data, headers=headers, method="POST")
+    req = urllib.request.Request(url, data=data, headers=headers, method="POST")  # noqa: S310 — endpoints https de la config
     try:
-        resp = urllib.request.urlopen(req, timeout=timeout)
+        resp = urllib.request.urlopen(req, timeout=timeout)  # noqa: S310
         if stream:
             return resp  # iterable de líneas (SSE); el llamador lo cierra
         with resp:

@@ -109,8 +109,44 @@ def test_blob_dpapi_corrupto_degrada_a_vacio(isolated_dirs):
     (new_dir / mod.Settings.FILENAME).write_text(
         json.dumps({"llm_api_key": mod._DPAPI_PREFIX + "bm8tZXMtdW4tYmxvYg=="}),
         encoding="utf-8")
-    # No crashea: la clave se descarta y la app la pedirá de nuevo.
-    assert mod.Settings().get("llm_api_key") == ""
+    # No crashea: la clave se descarta, queda registrada como "ilegible" y la
+    # UI la pedirá de nuevo.
+    s = mod.Settings()
+    assert s.get("llm_api_key") == ""
+    assert s.secret_errors().get("llm_api_key") == "ilegible"
+
+
+def test_error_ilegible_persiste_hasta_reintroducir_la_clave(isolated_dirs):
+    new_dir, _ = isolated_dirs
+    new_dir.mkdir(parents=True, exist_ok=True)
+    (new_dir / mod.Settings.FILENAME).write_text(
+        json.dumps({"llm_api_key": mod._DPAPI_PREFIX + "bm8tZXMtdW4tYmxvYg=="}),
+        encoding="utf-8")
+    s = mod.Settings()
+    s.set("course_topic", "X")  # un save cualquiera no borra el aviso
+    assert s.secret_errors().get("llm_api_key") == "ilegible"
+    s.set("llm_api_key", "sk-nueva")  # reintroducir la clave sí lo resuelve
+    assert "llm_api_key" not in s.secret_errors()
+
+
+class _Win32cryptRoto:
+    """Stub de win32crypt cuyo cifrado siempre falla."""
+
+    @staticmethod
+    def CryptProtectData(*args, **kwargs):
+        raise OSError("DPAPI no disponible")
+
+
+def test_clave_no_se_guarda_en_claro_si_dpapi_falla(isolated_dirs, monkeypatch):
+    import sys
+    s = mod.Settings()
+    monkeypatch.setitem(sys.modules, "win32crypt", _Win32cryptRoto())
+    s.set("llm_api_key", "sk-secreta-123")
+
+    raw = json.loads(open(s._path, encoding="utf-8").read())
+    assert "llm_api_key" not in raw                    # ni cifrada NI en claro
+    assert s.get("llm_api_key") == "sk-secreta-123"    # en memoria sigue viva
+    assert s.secret_errors().get("llm_api_key") == "no_cifrada"
 
 
 def test_campos_no_secretos_quedan_en_claro(isolated_dirs):

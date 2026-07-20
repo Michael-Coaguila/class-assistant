@@ -87,8 +87,11 @@ def migrate_legacy_data() -> None:
 _DPAPI_PREFIX = "dpapi:"
 
 
-def _protect(value: str) -> str:
-    """Cifra un secreto con DPAPI → "dpapi:<base64>". Si falla, lo deja en claro."""
+def _protect(value: str):
+    """Cifra un secreto con DPAPI → "dpapi:<base64>", o None si no se pudo.
+
+    Nunca degrada a texto plano: si DPAPI falla, el llamador decide (save() omite
+    la clave del disco y lo registra en secret_errors para avisar en la UI)."""
     try:
         import base64
 
@@ -96,12 +99,14 @@ def _protect(value: str) -> str:
         blob = win32crypt.CryptProtectData(value.encode("utf-8"), _APP_DIRNAME, None, None, None, 0)
         return _DPAPI_PREFIX + base64.b64encode(blob).decode("ascii")
     except Exception as e:
-        _log.warning("No se pudo cifrar la clave con DPAPI (queda en claro): %s", e)
-        return value
+        _log.warning("No se pudo cifrar la clave con DPAPI: %s", e)
+        return None
 
 
 def _unprotect(value):
-    """Descifra un valor "dpapi:...". Texto plano (settings viejos) pasa tal cual."""
+    """Descifra un valor "dpapi:...". Texto plano (settings viejos) pasa tal cual;
+    None si el blob no se pudo descifrar (típico: settings copiados de otro
+    usuario/máquina — el llamador lo registra para que la UI pida la clave)."""
     if not isinstance(value, str) or not value.startswith(_DPAPI_PREFIX):
         return value
     try:
@@ -111,9 +116,8 @@ def _unprotect(value):
         raw = base64.b64decode(value[len(_DPAPI_PREFIX):])
         return win32crypt.CryptUnprotectData(raw, None, None, None, 0)[1].decode("utf-8")
     except Exception as e:
-        # Típico: settings copiados de otro usuario/máquina. Pedir la clave de nuevo.
         _log.warning("No se pudo descifrar una clave API (¿otro usuario/PC?): %s", e)
-        return ""
+        return None
 
 
 def _is_secret_key(key: str) -> bool:
@@ -170,6 +174,7 @@ _DEFAULTS = {
     "mic_device_index": None,      # micrófono (tu voz)
 
     # Comportamiento
+    "privacy_notice_ack": False,   # aviso de privacidad (LLM en la nube) ya mostrado
     "proactive_enabled": True,
     "context_minutes": 8,          # ventana verbatim reciente para el contexto
     # Supresión de eco del micrófono: ignora lo que el micro capta mientras el audio
@@ -198,6 +203,9 @@ class Settings:
     def __init__(self):
         self._path = _data_path(self.FILENAME)
         self._data = dict(_DEFAULTS)
+        # Claves API con problemas de cifrado: {setting: "ilegible" | "no_cifrada"}.
+        # La UI lo consulta (secret_errors) para pedir la clave de nuevo o avisar.
+        self._secret_errors = {}
         self._load()
         # Materializar el archivo en el primer arranque para que el usuario pueda
         # editar su proveedor/clave de LLM a mano.
@@ -215,7 +223,13 @@ class Settings:
                     merged.update({k: v for k, v in saved.items() if k in _DEFAULTS})
                     for k in merged:
                         if _is_secret_key(k):
-                            merged[k] = _unprotect(merged[k])
+                            val = _unprotect(merged[k])
+                            if val is None:
+                                # Blob ilegible (¿otro usuario/PC?): se descarta y
+                                # la UI pedirá la clave de nuevo.
+                                self._secret_errors[k] = "ilegible"
+                                val = ""
+                            merged[k] = val
                     self._data = merged
                     return
             except FileNotFoundError:
@@ -225,9 +239,21 @@ class Settings:
         self._data = dict(_DEFAULTS)
 
     def save(self):
-        """Escritura atómica: temp → respaldo → replace. Las claves API van cifradas."""
-        on_disk = {k: (_protect(v) if _is_secret_key(k) and v else v)
-                   for k, v in self._data.items()}
+        """Escritura atómica: temp → respaldo → replace. Las claves API van cifradas.
+
+        Si DPAPI falla, la clave NO se escribe (ni cifrada ni en claro): se conserva
+        solo en memoria para esta sesión y queda registrada en secret_errors."""
+        on_disk = {}
+        for k, v in self._data.items():
+            if _is_secret_key(k) and v:
+                enc = _protect(v)
+                if enc is None:
+                    self._secret_errors[k] = "no_cifrada"
+                    continue
+                self._secret_errors.pop(k, None)  # clave re-guardada con éxito
+                on_disk[k] = enc
+            else:
+                on_disk[k] = v
         tmp = self._path + ".tmp"
         try:
             with open(tmp, "w", encoding="utf-8") as f:
@@ -242,6 +268,12 @@ class Settings:
             _log.warning("No se pudo guardar settings: %s", e)
 
     # ── Acceso genérico ───────────────────────────────────────────────────────
+    def secret_errors(self) -> dict:
+        """Claves API problemáticas: "ilegible" (blob DPAPI de otro usuario/PC;
+        hay que reintroducirla) o "no_cifrada" (DPAPI falló al guardar; la clave
+        vive solo en memoria esta sesión)."""
+        return dict(self._secret_errors)
+
     def get(self, key, default=None):
         if key in self._data:
             return self._data[key]
