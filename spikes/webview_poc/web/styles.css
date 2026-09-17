@@ -1,0 +1,92 @@
+/* POC — panel oscuro translúcido con esquinas redondeadas.
+   El fondo del body es transparente (ventana pywebview con transparent=True);
+   el aspecto redondeado lo da #panel. */
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  height: 100%;
+  background: transparent;
+  font-family: "Segoe UI", system-ui, sans-serif;
+  color: #e6e9ef;
+  overflow: hidden;
+  /* El teclado táctil de Windows debe poder abrirse al tocar; no bloquear selección. */
+  user-select: none;
+}
+
+#panel {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: rgba(20, 22, 30, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  border-radius: 14px;
+  overflow: hidden;
+}
+
+/* Barra de título arrastrable */
+#titlebar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  cursor: move;
+  background: rgba(255, 255, 255, 0.03);
+}
+#titlebar .dot {
+  width: 9px; height: 9px; border-radius: 50%;
+  background: #ff5d5d;
+}
+#titlebar .title { font-size: 13px; font-weight: 600; flex: 1; }
+#btn-close {
+  border: none; background: transparent; color: #9aa3b0;
+  font-size: 14px; cursor: pointer; padding: 2px 6px; border-radius: 6px;
+}
+#btn-close:hover { background: rgba(255, 255, 255, 0.08); color: #fff; }
+
+main { padding: 12px; display: flex; flex-direction: column; gap: 12px; overflow-y: auto; }
+
+.card {
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.05);
+  border-radius: 10px;
+  padding: 12px;
+  display: flex; flex-direction: column; gap: 8px;
+}
+
+.row { display: flex; align-items: center; justify-content: space-between; }
+
+.switch { display: flex; align-items: center; gap: 8px; font-size: 13px; cursor: pointer; }
+.switch input { width: 16px; height: 16px; accent-color: #6ea8fe; }
+
+.hint { font-size: 11.5px; color: #9aa3b0; margin: 0; line-height: 1.4; user-select: text; }
+.status { font-size: 12px; color: #cdd6e0; margin: 0; user-select: text; }
+
+input[type="text"], textarea {
+  width: 100%;
+  background: #0e1016;
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  border-radius: 8px;
+  color: #e6e9ef;
+  font-size: 14px;
+  padding: 9px 10px;
+  outline: none;
+  /* Clave para el swipe/teclado táctil: permitir selección/edición nativa. */
+  user-select: text;
+}
+input[type="text"]:focus, textarea:focus { border-color: #6ea8fe; }
+textarea { resize: none; }
+
+button#btn-echo {
+  align-self: flex-start;
+  background: #2b3350; color: #dfe6ff;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 8px; padding: 8px 12px; font-size: 13px; cursor: pointer;
+}
+button#btn-echo:hover { background: #333d61; }
+
+#resize-hint {
+  position: fixed; right: 4px; bottom: 2px;
+  color: #55607a; font-size: 12px; pointer-events: none;
+}

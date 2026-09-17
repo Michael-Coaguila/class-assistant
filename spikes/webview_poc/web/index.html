@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Class Assistant · POC</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div id="panel">
+    <!-- Barra de título: zona de arrastre (Premisa 2) -->
+    <header id="titlebar">
+      <span class="dot"></span>
+      <span class="title">Class Assistant · POC</span>
+      <button id="btn-close" title="Cerrar">✕</button>
+    </header>
+
+    <main>
+      <!-- Premisa 3: exclusión de captura -->
+      <section class="card">
+        <div class="row">
+          <label class="switch">
+            <input type="checkbox" id="capture-toggle" />
+            <span>Ocultar al compartir pantalla</span>
+          </label>
+        </div>
+        <p id="capture-status" class="status">Exclusión de captura: <b>desactivada</b></p>
+        <p class="hint">Actívala e inicia una compartición real (Zoom / Meet / OBS).
+          Debes seguir viéndola tú, pero no debe aparecer en la transmisión.</p>
+      </section>
+
+      <!-- Premisa 1: swipe / teclado táctil -->
+      <section class="card">
+        <p class="hint">Con el <b>teclado táctil</b> de Windows, escribe una palabra
+          por <b>deslizamiento</b> en los campos de abajo. Si el swipe funciona, la
+          palabra aparece aquí.</p>
+
+        <input id="line" type="text" placeholder="Campo de una línea (prueba el swipe)…" />
+        <textarea id="area" rows="3" placeholder="Campo multilínea (prueba el swipe)…"></textarea>
+
+        <button id="btn-echo">Enviar al backend (probar el puente)</button>
+        <p id="echo-status" class="status">Recibido por Python: <span id="echo-out">—</span></p>
+      </section>
+    </main>
+
+    <div id="resize-hint">◢</div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
