@@ -51,6 +51,13 @@ _MIN_SLIDE_CHARS = 80
 # decodifica y con peso suficiente para no ser un logotipo o un icono.
 _OCR_IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".bmp", ".gif", ".tif", ".tiff")
 _OCR_IMAGE_MIN_BYTES = 15_000
+# Límites de lo que un documento de Office (un zip) puede ocupar DESCOMPRIMIDO. Un
+# archivo bajado de internet puede ser un «zip bomb»: pocos KB que se expanden a GB y
+# agotan la memoria al leerlos. Los documentos reales de clase quedan muy por debajo.
+_ZIP_TOTAL_MAX = 400 * 1024 * 1024    # todo el contenido
+_ZIP_XML_MAX = 50 * 1024 * 1024       # una parte XML (una diapositiva, una hoja)
+_ZIP_IMAGE_MAX = 20 * 1024 * 1024     # una imagen que se pasaría por OCR
+_ZIP_RATIO_MAX = 200                  # compresión máxima creíble por miembro grande
 
 
 def _extract_text(path: str, progress=None) -> str:
@@ -63,6 +70,8 @@ def _extract_text(path: str, progress=None) -> str:
     if ext in (".txt", ".md", ".markdown", ".csv", ""):
         with open(path, encoding="utf-8", errors="ignore") as f:
             return f.read()
+    if ext in (".pptx", ".xlsx", ".xlsm", ".docx"):
+        _check_office_zip(path)   # antes de que ningún lector descomprima nada
     if ext == ".pptx":
         return _extract_pptx(path)
     if ext in (".xlsx", ".xlsm"):
@@ -132,10 +141,32 @@ _NS_SLIDES = "{http://schemas.openxmlformats.org/presentationml/2006/main}"
 _NS_REL_ID = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
 
 
+def _check_office_zip(path: str):
+    """Rechaza un documento de Office cuyo contenido descomprimido sea desmesurado
+    (zip bomb) o que no sea un zip válido. Lanza ValueError con un motivo legible."""
+    try:
+        with zipfile.ZipFile(path) as z:
+            infos = z.infolist()
+    except zipfile.BadZipFile as e:
+        raise ValueError("el archivo está dañado o no es un documento de Office") from e
+    total = sum(i.file_size for i in infos)
+    if total > _ZIP_TOTAL_MAX:
+        raise ValueError("el documento es demasiado grande para leerlo "
+                         f"({total // (1024 * 1024)} MB descomprimido)")
+    for i in infos:
+        if (i.file_size > 1024 * 1024 and i.compress_size
+                and i.file_size / i.compress_size > _ZIP_RATIO_MAX):
+            raise ValueError("el documento tiene un contenido comprimido anómalo y no se "
+                             "abrirá (posible archivo malicioso)")
+
+
 def _zip_xml(z, part):
     """Parte XML de un zip de Office. defusedxml y no xml.etree: un documento bajado
-    del aula virtual es entrada no confiable (entidades externas, "billion laughs")."""
+    del aula virtual es entrada no confiable (entidades externas, "billion laughs").
+    Con tope de tamaño: una parte desmesurada se rechaza antes de leerla."""
     from defusedxml import ElementTree
+    if z.getinfo(part).file_size > _ZIP_XML_MAX:
+        raise ValueError(f"una parte del documento es demasiado grande ({part})")
     return ElementTree.fromstring(z.read(part))
 
 
@@ -202,7 +233,7 @@ def _pptx_image_text(z, names, part: str) -> list:
         image = _zip_target(posixpath.dirname(part), rel.get("Target") or "")
         if image not in names or not image.lower().endswith(_OCR_IMAGE_EXTS):
             continue
-        if z.getinfo(image).file_size < _OCR_IMAGE_MIN_BYTES:
+        if not _OCR_IMAGE_MIN_BYTES <= z.getinfo(image).file_size <= _ZIP_IMAGE_MAX:
             continue
         text = " ".join(ocr.ocr_image_bytes(z.read(image)).split())
         if len(text) >= _MIN_PAGE_CHARS:

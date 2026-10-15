@@ -8,8 +8,15 @@ extrae después course_context con los lectores de siempre.
 
 Si Office no está instalado, `convert` lanza ValueError con la salida manual.
 
-Seguridad: estos archivos pueden traer macros. Se abren con las macros
-DESHABILITADAS (AutomationSecurity = 3), en solo lectura y sin ventana.
+Seguridad: abrir un archivo bajado de internet con Office por automatización se salta
+la Vista protegida, así que se acota todo lo que Office haría por su cuenta:
+  · solo se abren archivos OLE de verdad (por su firma de bytes): un HTML, RTF o MHT
+    renombrado a .doc se rechaza, porque Office lo abriría con otro motor;
+  · macros DESHABILITADAS (AutomationSecurity = 3), solo lectura y sin ventana;
+  · sin reparación automática, sin diálogo de codificación y sin actualizar vínculos
+    ni contenido externo.
+Riesgo que queda: un fallo del propio Office explotable con un archivo malicioso. Para
+documentos de origen dudoso, mejor convertirlos a mano (o no adjuntarlos).
 """
 
 import logging
@@ -23,6 +30,8 @@ _TARGETS = {
     ".ppt": (".pptx", "PowerPoint.Application"),
     ".xls": (".xlsx", "Excel.Application"),
 }
+# Firma de un archivo OLE (Compound File Binary): la de los .doc/.ppt/.xls de verdad.
+_OLE_MAGIC = bytes.fromhex("D0CF11E0A1B11AE1")
 _MACROS_OFF = 3      # msoAutomationSecurityForceDisable
 _WORD_DOCX = 12      # wdFormatXMLDocument
 _PPT_PPTX = 24       # ppSaveAsOpenXMLPresentation
@@ -31,6 +40,15 @@ _EXCEL_XLSX = 51     # xlOpenXMLWorkbook
 
 def can_convert(ext: str) -> bool:
     return ext.lower() in _TARGETS
+
+
+def is_ole_file(path: str) -> bool:
+    """¿El archivo es un documento OLE de Office (y no otra cosa con esa extensión)?"""
+    try:
+        with open(path, "rb") as f:
+            return f.read(len(_OLE_MAGIC)) == _OLE_MAGIC
+    except OSError:
+        return False
 
 
 def convert(path: str, out_dir: str) -> str:
@@ -42,6 +60,9 @@ def convert(path: str, out_dir: str) -> str:
     src = os.path.abspath(path)
     dst = os.path.join(os.path.abspath(out_dir),
                        os.path.splitext(os.path.basename(path))[0] + new_ext)
+    if not is_ole_file(src):
+        raise ValueError(f"el archivo no es un {ext} de Office válido (¿otro formato "
+                         f"renombrado?): ábrelo y guárdalo como {new_ext}")
     try:
         import pythoncom
         import win32com.client
@@ -77,8 +98,14 @@ def _word(app, src, dst):
         app.Visible = False
         app.DisplayAlerts = 0
         app.AutomationSecurity = _MACROS_OFF
+        try:
+            app.Options.UpdateLinksAtOpen = False   # sin vínculos a otros archivos
+            app.Options.UpdateFieldsAtPrint = False
+        except Exception:  # noqa: BLE001, S110 — opción ausente en alguna versión
+            pass
         doc = app.Documents.Open(src, ConfirmConversions=False, ReadOnly=True,
-                                 AddToRecentFiles=False)
+                                 AddToRecentFiles=False, Revert=False,
+                                 OpenAndRepair=False, NoEncodingDialog=True)
         try:
             doc.SaveAs2(dst, FileFormat=_WORD_DOCX)
         finally:
@@ -92,7 +119,10 @@ def _excel(app, src, dst):
         app.Visible = False
         app.DisplayAlerts = False
         app.AutomationSecurity = _MACROS_OFF
-        wb = app.Workbooks.Open(src, UpdateLinks=0, ReadOnly=True)
+        app.AskToUpdateLinks = False
+        # CorruptLoad=0: carga normal, sin el modo de reparación de archivos dañados.
+        wb = app.Workbooks.Open(src, UpdateLinks=0, ReadOnly=True, AddToMru=False,
+                                CorruptLoad=0)
         try:
             wb.SaveAs(dst, FileFormat=_EXCEL_XLSX)
         finally:

@@ -333,3 +333,58 @@ def test_un_pptx_adjunto_llega_al_prompt_con_sus_marcas(ctx, tmp_path):
     stable, _ = ctx.context_blocks(budget=300_000)
     assert "=== Documento «clase.pptx» ===" in stable
     assert "[Diapositiva 2]\nGestión de incidentes" in stable
+
+
+
+# ── Documentos maliciosos o desmesurados ──────────────────────────────────────
+
+def test_un_zip_bomb_se_rechaza_antes_de_descomprimirlo(tmp_path, monkeypatch):
+    import zipfile
+    monkeypatch.setattr(cc_mod, "_ZIP_TOTAL_MAX", 1024 * 1024)    # 1 MB para el test
+    path = tmp_path / "trampa.pptx"
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("ppt/presentation.xml", "0" * (3 * 1024 * 1024))   # 3 MB de ceros
+    with pytest.raises(ValueError, match="demasiado grande|anómalo"):
+        cc_mod._extract_text(str(path))
+
+
+def test_compresion_anomala_se_rechaza(tmp_path):
+    import zipfile
+    path = tmp_path / "raro.docx"
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("word/document.xml", "0" * (5 * 1024 * 1024))     # ratio ~1000:1
+    with pytest.raises(ValueError, match="anómalo"):
+        cc_mod._extract_text(str(path))
+
+
+def test_un_documento_de_office_que_no_es_zip_se_rechaza(tmp_path):
+    path = tmp_path / "falso.xlsx"
+    path.write_bytes(b"esto no es un zip")
+    with pytest.raises(ValueError, match="dañado"):
+        cc_mod._extract_text(str(path))
+
+
+def test_un_documento_normal_pasa_los_limites(tmp_path):
+    path = tmp_path / "clase.pptx"
+    _make_pptx(path)
+    assert "[Diapositiva 1]" in cc_mod._extract_text(str(path))
+
+
+def test_un_doc_que_no_es_ole_no_se_abre_con_office(tmp_path, monkeypatch):
+    # Un HTML o RTF renombrado a .doc: Office lo abriría con otro motor.
+    from class_assistant import office_convert
+    fake = tmp_path / "tarea.doc"
+    fake.write_text("<html><body>hola</body></html>", encoding="utf-8")
+    abierto = []
+    monkeypatch.setattr(office_convert, "_word", lambda *a: abierto.append(a))
+    with pytest.raises(ValueError, match="no es un .doc de Office válido"):
+        office_convert.convert(str(fake), str(tmp_path))
+    assert abierto == []
+
+
+def test_la_firma_ole_se_reconoce(tmp_path):
+    from class_assistant import office_convert
+    real = tmp_path / "real.xls"
+    real.write_bytes(bytes.fromhex("D0CF11E0A1B11AE1") + b"\0" * 100)
+    assert office_convert.is_ole_file(str(real)) is True
+    assert office_convert.is_ole_file(str(tmp_path / "no_existe.doc")) is False
