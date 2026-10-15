@@ -49,3 +49,49 @@ def test_clear_empties_buffer():
     b.add_final("algo", speaker="Prof")
     b.clear()
     assert b.recent_text() == ""
+
+
+# ── split_at: lo anterior (contexto) y lo nuevo, para el modo focus ───────────
+
+def _buffer_con_tiempos(*items):
+    """Buffer con líneas en instantes fijos: (segundo, texto)."""
+    b = TranscriptBuffer()
+    b._lines = [(float(t), f"Prof: {text}") for t, text in items]
+    return b
+
+
+def test_split_at_separa_lo_ya_visto_de_lo_nuevo():
+    b = _buffer_con_tiempos((100, "uno"), (110, "dos"), (120, "tres"), (130, "cuatro"))
+    prior, new = b.split_at(2)
+    assert prior == "Prof: uno\nProf: dos"
+    assert new == "Prof: tres\nProf: cuatro"
+
+
+def test_position_marca_el_punto_actual():
+    b = TranscriptBuffer()
+    b.add_final("antes", speaker="Prof")
+    mark = b.position()
+    b.add_final("después", speaker="Prof")       # aunque llegue en el mismo instante
+    assert b.split_at(mark) == ("Prof: antes", "Prof: después")
+
+
+def test_split_at_limita_el_contexto_anterior_en_el_tiempo():
+    b = _buffer_con_tiempos((10, "muy viejo"), (100, "reciente"), (120, "nuevo"))
+    prior, new = b.split_at(2, before_seconds=45)
+    assert prior == "Prof: reciente" and new == "Prof: nuevo"
+
+
+def test_split_at_sin_nada_nuevo():
+    b = TranscriptBuffer()
+    b.add_final("uno", speaker="Prof")
+    assert b.split_at(b.position()) == ("Prof: uno", "")
+    assert b.split_at(99)[1] == ""               # una marca pasada de rosca no rompe
+
+
+def test_recent_said_by_filtra_por_hablante_y_ventana():
+    b = TranscriptBuffer()
+    now = time.time()
+    b._lines = [(now - 120, "Prof: muy viejo"), (now - 10, "Prof: qué es TCP"),
+                (now - 8, "Tú: una duda"), (now - 2, "Prof: es un protocolo")]
+    assert b.recent_said_by("Prof", 25) == "qué es TCP\nes un protocolo"
+    assert b.recent_said_by("Tú", 25) == "una duda"

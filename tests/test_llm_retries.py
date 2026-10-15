@@ -107,3 +107,45 @@ def test_429_se_reintenta_y_conserva_su_mensaje(monkeypatch, sin_dormir):
     with pytest.raises(AIError, match="429"):
         mod._post("https://x", {}, {}, 5)
     assert len(llamadas) == mod._RETRY_ATTEMPTS
+
+
+
+def test_un_timeout_no_se_reintenta(monkeypatch, sin_dormir):
+    # Ya costó la espera entera: repetirla tres veces dejaba casi un minuto sin
+    # respuesta en plena clase. Mejor fallar ya y que responda el respaldo.
+    llamadas = []
+
+    def fake_urlopen(req, timeout=None):
+        llamadas.append(1)
+        raise TimeoutError("The read operation timed out")
+
+    monkeypatch.setattr(mod.urllib.request, "urlopen", fake_urlopen)
+    with pytest.raises(AIError, match="no respondió a tiempo") as info:
+        mod._post("https://x", {}, {}, 5)
+    assert len(llamadas) == 1
+    assert info.value.transient is True
+
+
+def test_servicio_saturado_es_transitorio_y_legible(monkeypatch, sin_dormir):
+    import io
+
+    def busy(req, timeout=None):
+        raise urllib.error.HTTPError("https://x", 503, "busy", {},
+                                     io.BytesIO(b'{"error":"Service is too busy"}'))
+
+    monkeypatch.setattr(mod.urllib.request, "urlopen", busy)
+    with pytest.raises(AIError, match="saturado o caído") as info:
+        mod._post("https://x", {}, {}, 5)
+    assert info.value.status == 503 and info.value.transient is True
+
+
+def test_un_error_de_la_peticion_no_es_transitorio(monkeypatch, sin_dormir):
+    import io
+
+    def bad_key(req, timeout=None):
+        raise urllib.error.HTTPError("https://x", 401, "unauthorized", {}, io.BytesIO(b"bad key"))
+
+    monkeypatch.setattr(mod.urllib.request, "urlopen", bad_key)
+    with pytest.raises(AIError) as info:
+        mod._post("https://x", {}, {}, 5)
+    assert info.value.transient is False

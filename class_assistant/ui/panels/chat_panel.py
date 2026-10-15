@@ -35,6 +35,11 @@ from class_assistant.ui.widgets import (
     _WrapLabel,
 )
 
+# Las burbujas (pregunta / respuesta) ocupan como mucho esta parte del ancho del chat:
+# se distinguen de las tarjetas, que van a todo el ancho, y dejan ver de quién es cada una.
+_BUBBLE_WIDTH_RATIO = 0.88
+_BUBBLE_MIN_WIDTH = 200
+
 
 class ChatPanel(QScrollArea):
     """Chat de burbujas/tarjetas con streaming y scroll inteligente."""
@@ -53,6 +58,9 @@ class ChatPanel(QScrollArea):
         self._stream_label = None
         self._stream_copy_btn = None
         self._stream_raw = ""
+        self._stream_row = None
+        self._slide_stream = None       # (etiqueta, botón copiar, texto) de la captura en curso
+        self._bubbles = []              # burbujas vivas: su ancho máximo sigue al del chat
 
         self.setWidgetResizable(True)
         self.setFrameShape(QFrame.NoFrame)
@@ -191,6 +199,9 @@ class ChatPanel(QScrollArea):
         self._stream_label = None
         self._stream_copy_btn = None
         self._stream_raw = ""
+        self._stream_row = None
+        self._slide_stream = None       # (etiqueta, botón copiar, texto) de la captura en curso
+        self._bubbles = []
         self._stick_to_bottom = True
         self._jump_btn.hide()
         self._build_placeholder()
@@ -222,10 +233,19 @@ class ChatPanel(QScrollArea):
             self._chat_v.addWidget(row)
         self._scroll_chat()
 
+    def _bubble_max_width(self) -> int:
+        return max(_BUBBLE_MIN_WIDTH, int(self.viewport().width() * _BUBBLE_WIDTH_RATIO))
+
+    def _track_bubble(self, bubble):
+        """El ancho máximo de una burbuja era fijo (300 px): con la ventana ancha se
+        quedaba estrecha junto a tarjetas a todo el ancho. Ahora sigue al del chat."""
+        bubble.setMaximumWidth(self._bubble_max_width())
+        self._bubbles.append(bubble)
+
     def _bubble(self, text, bg, fg, sender=None, sender_color=None):
         b = QWidget()
         b.setStyleSheet(f"QWidget {{ background: {bg}; border-radius: 12px; }}")
-        b.setMaximumWidth(300)
+        self._track_bubble(b)
         _enable_hfw(b)
         v = QVBoxLayout(b)
         v.setContentsMargins(11, 7, 11, 8)
@@ -243,6 +263,12 @@ class ChatPanel(QScrollArea):
     def _card(self, text, bg, accent, icon_name, label, copy_text=None):
         """Tarjeta con cabecera (icono + etiqueta) y cuerpo en markdown renderado. Si se
         pasa `copy_text`, añade un botón de copiar en la cabecera (útil para el resumen)."""
+        return self._card_parts(text, bg, accent, icon_name, label, copy_text)[0]
+
+    def _card_parts(self, text, bg, accent, icon_name, label, copy_text=None):
+        """Como `_card`, devolviendo también su etiqueta de texto y su botón de copiar
+        (None si no lleva): los necesita quien va rellenando la tarjeta en streaming."""
+        copy_btn = None
         c = QWidget()
         c.setStyleSheet(f"QWidget {{ background: {bg}; border-radius: 11px; }}")
         _enable_hfw(c)
@@ -262,7 +288,8 @@ class ChatPanel(QScrollArea):
         hd.addWidget(lb)
         hd.addStretch(1)
         if copy_text is not None:
-            hd.addWidget(self._copy_button(copy_text))
+            copy_btn = self._copy_button(copy_text)
+            hd.addWidget(copy_btn)
         v.addLayout(hd)
         t = _WrapLabel("")
         t.setTextFormat(Qt.RichText)
@@ -270,7 +297,7 @@ class ChatPanel(QScrollArea):
         t.setStyleSheet("color: #e6e6e6; background: transparent; font-size: 13px;")
         _enable_hfw(t)
         v.addWidget(t)
-        return c
+        return c, t, copy_btn
 
     def _assistant_bubble(self):
         """Burbuja del asistente con cabecera (etiqueta + botón copiar). Devuelve
@@ -278,7 +305,7 @@ class ChatPanel(QScrollArea):
         HTML renderizado; su texto se guarda en `copy_btn._raw`."""
         b = QWidget()
         b.setStyleSheet("QWidget { background: #262a36; border-radius: 12px; }")
-        b.setMaximumWidth(300)
+        self._track_bubble(b)
         _enable_hfw(b)
         v = QVBoxLayout(b)
         v.setContentsMargins(11, 7, 11, 8)
@@ -332,6 +359,7 @@ class ChatPanel(QScrollArea):
         self._stream_raw = ""
         lbl.setTextFormat(Qt.PlainText)   # texto crudo mientras llega (sin parpadeo de HTML)
         self._add_row(b, right=False)
+        self._stream_row = b.parentWidget()   # la fila, para retirarla si no llega nada
 
     def answer_append(self, chunk: str):
         if self._stream_label is None:
@@ -357,8 +385,16 @@ class ChatPanel(QScrollArea):
         if self._stream_label is not None and self._stream_raw.strip():
             self.answer_finish(self._stream_raw)
         else:
+            # No llegó nada: retirar la burbuja recién creada. Sin esto quedaba un
+            # cuadro vacío en el chat encima del aviso de error.
+            row = self._stream_row
+            if self._stream_label is not None and row is not None:
+                self._chat_v.removeWidget(row)
+                row.hide()
+                row.deleteLater()
             self._stream_label = self._stream_copy_btn = None
             self._stream_raw = ""
+        self._stream_row = None
         self.show_toast(msg)
 
     def answer_set(self, text: str):
@@ -450,10 +486,41 @@ class ChatPanel(QScrollArea):
             self._slide_loading.deleteLater()
             self._slide_loading = None
 
+    def slide_stream_append(self, chunk: str):
+        """La explicación de la captura llega por trozos: con el primero se retira la
+        tarjeta de carga y aparece la definitiva, que se va rellenando en texto crudo
+        (sin parpadeo de HTML), igual que una respuesta del chat."""
+        if not chunk:
+            return
+        if self._slide_stream is None:
+            self.dismiss_slide_loading()
+            card, label, copy_btn = self._card_parts(
+                "", "#241e2c", "#c79ae0", "fa5s.image", "Diapositiva", copy_text="")
+            label.setTextFormat(Qt.PlainText)
+            self._slide_stream = (label, copy_btn, "")
+            self._add_row(card, full=True)
+        label, copy_btn, raw = self._slide_stream
+        raw += chunk
+        self._slide_stream = (label, copy_btn, raw)
+        copy_btn._raw = raw
+        label.setText(raw)
+        self._scroll_chat()
+
     def show_slide_explanation(self, text: str):
+        """Explicación completa: remata la tarjeta que se venía rellenando (ya con
+        markdown) o, si no hubo streaming, la crea de una vez."""
         self.dismiss_slide_loading()
+        text = (text or "").strip()
+        if self._slide_stream is not None:
+            label, copy_btn, _raw = self._slide_stream
+            self._slide_stream = None
+            copy_btn._raw = text
+            label.setTextFormat(Qt.RichText)
+            label.setText(_md_to_html(text))
+            self._scroll_chat()
+            return
         self._add_row(self._card(text, "#241e2c", "#c79ae0", "fa5s.image", "Diapositiva",
-                                 copy_text=(text or "").strip()), full=True)
+                                 copy_text=text), full=True)
 
     def add_slide_thumbnail(self, pix):
         """Miniatura de la captura como tarjeta del chat (constancia visual de QUÉ vio la IA)."""
@@ -485,7 +552,7 @@ class ChatPanel(QScrollArea):
         self._add_row(card, full=True)
 
     # ── Oferta de resumen tras Detener ──────────────────────────────────────────
-    def offer_summary(self):
+    def offer_summary(self, text="Clase detenida. ¿Quieres un resumen para repasar?"):
         if self._summary_offer is not None:
             return
         card = QWidget()
@@ -507,7 +574,7 @@ class ChatPanel(QScrollArea):
         hd.addWidget(lb)
         hd.addStretch(1)
         v.addLayout(hd)
-        t = _WrapLabel("Clase detenida. ¿Quieres un resumen para repasar?")
+        t = _WrapLabel(text)
         t.setStyleSheet("color: #e6e6e6; background: transparent; font-size: 13px;")
         _enable_hfw(t)
         v.addWidget(t)
@@ -627,3 +694,11 @@ class ChatPanel(QScrollArea):
         # panel el propio QScrollArea, basta con reposicionar el ⬇ aquí.
         super().resizeEvent(event)
         self._position_jump_btn()
+        width, alive = self._bubble_max_width(), []
+        for bubble in self._bubbles:
+            try:
+                bubble.setMaximumWidth(width)
+                alive.append(bubble)
+            except RuntimeError:
+                pass   # la burbuja ya fue destruida (su fila se eliminó)
+        self._bubbles = alive

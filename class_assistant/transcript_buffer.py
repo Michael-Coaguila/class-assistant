@@ -38,5 +38,32 @@ class TranscriptBuffer:
                 break
         return "\n".join(reversed(picked))
 
+    def recent_said_by(self, speaker: str, seconds: float) -> str:
+        """Lo que dijo `speaker` en los últimos `seconds` (solo el texto, sin etiqueta)."""
+        prefix = f"{speaker}: "
+        cutoff = time.time() - seconds
+        return "\n".join(line[len(prefix):] for t, line in self._lines
+                         if t >= cutoff and line.startswith(prefix))
+
+    def position(self) -> int:
+        """Marca del punto actual de la transcripción (para `split_at`)."""
+        return len(self._lines)
+
+    def split_at(self, position: int, before_seconds: float = 45.0, max_chars=None):
+        """Parte la transcripción en una marca de `position()` → (anterior, nuevo):
+        `nuevo` = las líneas añadidas después de la marca; `anterior` = las de los
+        `before_seconds` previos a lo nuevo (contexto). Para el modo focus, que analiza
+        solo lo que aún no ha visto.
+
+        Por posición y no por hora: el reloj de Windows avanza a saltos de ~15 ms, y
+        una línea que llega en el mismo salto que la marca no puede distinguirse de
+        las anteriores por su instante."""
+        cap = max_chars or self._max_chars
+        position = max(0, min(position, len(self._lines)))
+        new = self._lines[position:]
+        ref = new[0][0] if new else time.time()
+        before = [line for t, line in self._lines[:position] if t >= ref - before_seconds]
+        return "\n".join(before)[-cap:], "\n".join(line for _t, line in new)[-cap:]
+
     def clear(self):
         self._lines = []

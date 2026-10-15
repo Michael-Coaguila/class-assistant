@@ -16,6 +16,7 @@ en lugar de bloquear (la latencia importa más que conservar cada sonido).
 import logging
 import queue
 import sys
+import time
 
 import numpy as np
 
@@ -42,6 +43,46 @@ class AudioCaptureError(Exception):
     """Error legible relacionado con la captura de audio."""
 
 
+def default_device_id(source: str):
+    """Id del dispositivo predeterminado de Windows ahora mismo — la salida para el
+    loopback, la entrada para el micro — o None si no se puede saber (sin winsdk).
+    Se consulta a Windows y no a PortAudio: PortAudio solo ve los dispositivos que
+    había al iniciarse."""
+    try:
+        from winsdk.windows.media.devices import AudioDeviceRole, MediaDevice
+        if source == "loopback":
+            return MediaDevice.get_default_audio_render_id(AudioDeviceRole.DEFAULT)
+        return MediaDevice.get_default_audio_capture_id(AudioDeviceRole.DEFAULT)
+    except Exception:  # noqa: BLE001 — sin WinRT: no se sigue el dispositivo
+        return None
+
+
+class DefaultDeviceWatcher:
+    """Avisa (una vez por cambio) cuando Windows cambia el dispositivo predeterminado,
+    p. ej. al conectar unos audífonos. Consulta como mucho cada `interval_s`: se llama
+    desde el bucle de captura, que da una vuelta cada pocas décimas de segundo."""
+
+    def __init__(self, source, interval_s=2.0, clock=time.monotonic, probe=None):
+        self._probe = probe or (lambda: default_device_id(source))
+        self._interval_s = interval_s
+        self._clock = clock
+        self._next = clock() + interval_s
+        self._current = self._probe()
+
+    def changed(self) -> bool:
+        if self._current is None:
+            return False          # no se puede saber: no se vigila
+        now = self._clock()
+        if now < self._next:
+            return False
+        self._next = now + self._interval_s
+        current = self._probe()
+        if not current or current == self._current:
+            return False
+        self._current = current
+        return True
+
+
 class AudioCapture:
     def __init__(self, device_index=None, target_rate=TARGET_RATE, queue_max=200,
                  source="loopback"):
@@ -57,6 +98,10 @@ class AudioCapture:
         self._stream = None
         self._src_rate = None
         self._channels = 2
+        # True si se usa el predeterminado de Windows (por elección o porque el
+        # guardado ya no sirve): entonces hay que seguirlo si cambia.
+        self.uses_default = False
+        self.device_name = ""
         # Búferes float32 mono a 16 kHz, listos para VAD/STT
         self.frames: queue.Queue = queue.Queue(maxsize=queue_max)
 
@@ -102,6 +147,7 @@ class AudioCapture:
             except Exception as e:
                 _log.warning("Dispositivo guardado %s no disponible (%s); uso el predeterminado.",
                              self._device_index, e)
+        self.uses_default = True
         return self._pick_input_device() if self._source == "mic" else self._pick_loopback_device()
 
     # ── Ciclo de vida ───────────────────────────────────────────────────────────
@@ -110,6 +156,7 @@ class AudioCapture:
         dev = self._resolve_device()
 
         # Abrir SIEMPRE a la tasa nativa del dispositivo (WASAPI no remuestrea solo)
+        self.device_name = str(dev.get("name", ""))
         self._src_rate = int(dev["defaultSampleRate"])
         self._channels = int(dev["maxInputChannels"]) or 2
 

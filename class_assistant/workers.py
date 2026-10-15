@@ -10,6 +10,7 @@ son perezosos: solo al empezar a escuchar.
   · Proactive/Catchup/Summary/Slide/TermGen — tareas puntuales contra el LLM.
 """
 
+import collections
 import logging
 import time
 
@@ -23,6 +24,16 @@ _log = logging.getLogger(__name__)
 # Ignora enunciados muy cortos (< 0.4 s): suelen ser ruido/dings que el STT
 # convierte en "palabras" inventadas.
 _MIN_UTTER_SAMPLES = int(0.4 * 16000)
+
+# Nivel del audio de la clase a partir del cual se considera que "está sonando". Bajo a
+# propósito: con 0.01 un participante que habla flojo no contaba y su voz, captada por
+# el micro desde los altavoces, se transcribía como si fuera del alumno.
+_SYSTEM_ACTIVE_RMS = 0.004
+# Un enunciado del micro es SOSPECHOSO de eco si la clase sonó durante al menos esta
+# parte de su duración. El controller decide comparando su texto con el del profesor.
+_ECHO_OVERLAP_MIN = 0.2
+# Un enunciado incluye, además de su audio, el silencio que lo cerró y el margen del VAD.
+_UTTER_TAIL_S = 1.0
 
 
 # ── Puerta anti-eco ───────────────────────────────────────────────────────────────
@@ -43,7 +54,13 @@ class SpeechGate:
 # ── Worker de audio + STT ────────────────────────────────────────────────────────
 class TranscribeWorker(QObject):
     final = pyqtSignal(str)
+    # Enunciado del MICRO que coincidió con audio de la clase: puede ser el alumno o el
+    # profesor sonando por los altavoces. Quien lo reciba decide (decision.is_echo).
+    suspect = pyqtSignal(str)
     error = pyqtSignal(str)
+    notice = pyqtSignal(str)   # aviso no fatal (p. ej. se quería GPU y se usa CPU)
+    flushed = pyqtSignal()     # se atendió un request_flush() (hubiera o no audio)
+    device_changed = pyqtSignal(str)   # se pasó al nuevo predeterminado (su nombre)
 
     def __init__(self, settings, source="loopback", gate=None, vocab="", echo_phrases=None):
         super().__init__()
@@ -63,6 +80,7 @@ class TranscribeWorker(QObject):
         # transcribiendo (y generando sugerencias) para siempre.
         self._running = True
         self._capture = None
+        self._flush_requested = False
 
     def run(self):  # noqa: C901 — bucle central de captura; se descompondrá al añadirle tests (roadmap fase 2)
         try:
@@ -80,48 +98,104 @@ class TranscribeWorker(QObject):
                 min_silence_ms=int(self._settings.get("vad_min_silence_ms") or 700),
                 max_utterance_s=float(self._settings.get("vad_max_utterance_s") or 14))
             stt = transcriber.make_transcriber(self._settings, vocab=self._vocab)
+            if getattr(stt, "fallback_notice", ""):
+                self.notice.emit(stt.fallback_notice)
 
             if not self._running:
                 return   # el usuario detuvo mientras cargaba el modelo: no abrir el audio
             self._capture.start()
-            sys_seen = 0.0   # última vez que el sistema sonaba (solo relevante en micro)
+            # Micro: por cada búfer, si la clase estaba sonando (≈ último minuto).
+            activity: collections.deque = collections.deque(maxlen=1500)
+            watch_echo = (self._source == "mic" and self._echo_suppress
+                          and self._gate is not None)
+
+            def overlap(utt) -> float:
+                """Parte de la duración del enunciado en la que sonaba la clase."""
+                start = time.time() - len(utt) / 16000 - _UTTER_TAIL_S
+                marks = [on for t, on in activity if t >= start]
+                return sum(marks) / len(marks) if marks else 0.0
+
+            def transcribe(utt):
+                """Filtros previos + STT + limpieza de un enunciado; emite `final`."""
+                if len(utt) < _MIN_UTTER_SAMPLES:
+                    return
+                # Puerta de energía: un enunciado casi-mudo (silencio/ruido de fondo)
+                # hace que Whisper alucine ("suscríbete") o entre en bucle. No lo
+                # mandamos al STT.
+                if (self._min_rms > 0.0
+                        and float(np.sqrt(np.mean(utt * utt))) < self._min_rms):
+                    return
+                # Micro con la clase sonando: puede ser eco del altavoz. Antes se
+                # descartaba mirando solo el FINAL del enunciado (se colaba el eco si
+                # este acababa tarde, y se perdía la voz del alumno si hablaba a la
+                # vez). Ahora se transcribe y se marca como sospechoso: se decide por
+                # su texto. Con auriculares no hay eco: mic_echo_suppression=false.
+                echo_suspect = watch_echo and overlap(utt) >= _ECHO_OVERLAP_MIN
+                text = stt.transcribe(utt)
+                if self._clean:
+                    text = transcript_filter.clean_transcript(
+                        text, echo_phrases=self._echo_phrases)
+                if text:
+                    (self.suspect if echo_suspect else self.final).emit(text)
+
+            def feed(buf):
+                """Un búfer de audio → VAD → los enunciados que cierre, transcritos."""
+                if self._gate is not None:
+                    if self._source == "loopback":
+                        # Marca "la clase está sonando" según la energía del audio.
+                        if float(np.sqrt(np.mean(buf * buf))) > _SYSTEM_ACTIVE_RMS:
+                            self._gate.mark_system_active()
+                    elif watch_echo:
+                        activity.append((time.time(), self._gate.system_active()))
+                for utt in segmenter.process(buf):
+                    if not self._running:
+                        break
+                    transcribe(utt)
+
+            # Si se escucha el predeterminado de Windows, se le sigue: al conectar unos
+            # audífonos a mitad de clase el audio de la clase pasa a ellos, y el
+            # dispositivo anterior queda en silencio (antes: minutos sin transcribir).
+            watcher = (audio_capture.DefaultDeviceWatcher(self._source)
+                       if getattr(self._capture, "uses_default", False) else None)
+
+            def switch_device():
+                old = self._capture
+                old.stop()
+                fresh = audio_capture.AudioCapture(device_index=old._device_index,
+                                                   source=self._source)
+                for attempt in (1, 2):
+                    try:
+                        fresh.start()
+                        break
+                    except Exception:  # noqa: BLE001 — Windows aún preparándolo
+                        if attempt == 2:
+                            raise
+                        time.sleep(1.0)
+                self._capture = fresh
+                segmenter.reset()   # lo recogido del dispositivo anterior no se mezcla
+                self.device_changed.emit(fresh.device_name)
+
             while self._running:
+                if watcher is not None and watcher.changed():
+                    switch_device()
+                if self._flush_requested:
+                    # Rescate: transcribir YA lo que el profesor lleva dicho. Primero el
+                    # audio que aún espera en la cola, luego el enunciado a medias.
+                    self._flush_requested = False
+                    while True:
+                        try:
+                            feed(self._capture.frames.get_nowait())
+                        except Exception:  # noqa: BLE001 — cola vacía
+                            break
+                    pending = segmenter.flush()
+                    if pending is not None:
+                        transcribe(pending)
+                    self.flushed.emit()
                 try:
                     buf = self._capture.frames.get(timeout=0.3)
                 except Exception:
                     continue
-
-                if self._gate is not None:
-                    if self._source == "loopback":
-                        # Marca "el profesor está sonando" según la energía del audio.
-                        if float(np.sqrt(np.mean(buf * buf))) > 0.01:
-                            self._gate.mark_system_active()
-                    elif self._echo_suppress and self._gate.system_active():
-                        sys_seen = time.time()
-
-                for utt in segmenter.process(buf):
-                    if not self._running:
-                        break
-                    if len(utt) < _MIN_UTTER_SAMPLES:
-                        continue
-                    # Puerta de energía: un enunciado casi-mudo (silencio/ruido de fondo)
-                    # hace que Whisper alucine ("suscríbete") o entre en bucle. No lo
-                    # mandamos al STT.
-                    if (self._min_rms > 0.0
-                            and float(np.sqrt(np.mean(utt * utt))) < self._min_rms):
-                        continue
-                    # Micro: descartar enunciados que coinciden con el audio del sistema
-                    # (es eco del altavoz, no la voz del alumno). Heurística half-duplex;
-                    # con auriculares no hay eco y conviene mic_echo_suppression=false.
-                    if (self._source == "mic" and self._echo_suppress
-                            and (time.time() - sys_seen) < 1.5):
-                        continue
-                    text = stt.transcribe(utt)
-                    if self._clean:
-                        text = transcript_filter.clean_transcript(
-                            text, echo_phrases=self._echo_phrases)
-                    if text:
-                        self.final.emit(text)
+                feed(buf)
         except Exception as e:
             _log.warning("TranscribeWorker: %s", e)
             self.error.emit(str(e))
@@ -131,6 +205,11 @@ class TranscribeWorker(QObject):
 
     def stop(self):
         self._running = False
+
+    def request_flush(self):
+        """Pide (desde el hilo de la GUI) transcribir ya el enunciado en curso. El
+        bucle lo atiende en su siguiente vuelta (≤ 0,3 s) y emite `flushed`."""
+        self._flush_requested = True
 
 
 # ── Worker de respuesta del LLM EN STREAMING (token a token) ─────────────────────
@@ -195,15 +274,23 @@ class CatchupWorker(QObject):
     done = pyqtSignal(str)
     failed = pyqtSignal(str)
 
-    def __init__(self, assistant, context, auto):
+    def __init__(self, assistant, context, new=None, previous=""):
+        """`new` = lo dicho desde el último análisis del modo focus; con él, `context`
+        es solo lo anterior y `previous` la última ayuda mostrada. Sin `new` es un
+        rescate manual sobre `context`."""
         super().__init__()
         self._assistant = assistant
         self._context = context
-        self._auto = auto
+        self._new = new
+        self._previous = previous
 
     def run(self):
         try:
-            text = self._assistant.answer_catchup(self._context, auto=self._auto)
+            if self._new is not None:
+                text = self._assistant.answer_focus(self._context, self._new,
+                                                    self._previous)
+            else:
+                text = self._assistant.answer_catchup(self._context)
             self.done.emit(text or "")
         except Exception as e:  # noqa: BLE001
             self.failed.emit(str(e))
@@ -251,7 +338,10 @@ class ClassifyWorker(QObject):
 
 # ── Worker de explicación de diapositiva (OCR local + visión) ─────────────────────
 class SlideWorker(QObject):
-    done = pyqtSignal(str)
+    """Explica una captura de pantalla emitiendo el texto según llega (como el chat):
+    lo primero que se lee es la respuesta, sin esperar a que termine de escribirse."""
+    chunk = pyqtSignal(str)
+    done = pyqtSignal(str, str)   # (explicación completa, texto OCR de la pantalla)
     failed = pyqtSignal(str)
 
     def __init__(self, assistant, image, context):
@@ -261,19 +351,27 @@ class SlideWorker(QObject):
         self._context = context
 
     def run(self):
-        # OCR local primero (rápido, gratis): mejora la lectura de texto pequeño del
-        # LLM de visión y habilita el modo sin visión. Nunca rompe el flujo.
+        # OCR local primero (~0,3 s, gratis): mejora la lectura de texto pequeño del
+        # modelo de visión y habilita el modo sin visión. Nunca rompe el flujo.
         ocr_text = ""
         try:
             from class_assistant import ocr
             ocr_text = ocr.ocr_image_b64((self._image or {}).get("data", ""))
         except Exception as e:  # noqa: BLE001
             _log.info("OCR de diapositiva falló (se sigue sin él): %s", e)
+        parts = []
         try:
-            self.done.emit(self._assistant.explain_slide(
-                self._image, self._context, ocr_text=ocr_text) or "")
+            for piece in self._assistant.stream_slide(
+                    self._image, self._context, ocr_text=ocr_text):
+                parts.append(piece)
+                self.chunk.emit(piece)
+            self.done.emit("".join(parts).strip(), ocr_text)
         except Exception as e:  # noqa: BLE001
-            self.failed.emit(str(e))
+            if parts:
+                # Se cortó a medias: mejor conservar lo ya escrito que perderlo.
+                self.done.emit("".join(parts).strip(), ocr_text)
+            else:
+                self.failed.emit(str(e))
 
 
 # ── Worker de generación de términos (autocompletar vocabulario del curso) ────────

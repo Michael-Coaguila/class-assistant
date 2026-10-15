@@ -118,9 +118,49 @@ class MaterialIndex:
         return [self._chunks[i] for i in candidates[:top_k]]
 
 
+# Marca que course_context inserta al extraer un PDF, delante del texto de cada página.
+PAGE_MARK = "[Página {n}]"
+# Ídem para las diapositivas de un PowerPoint y las hojas de un Excel.
+SLIDE_MARK = "[Diapositiva {n}]"
+SHEET_MARK = "[Hoja: {name}]"
+_MARK_RE = re.compile(r"^\[(Página|Diapositiva) (\d+)\]\s*$|^\[Hoja: (.+?)\]\s*$", re.M)
+
+
+def _location(mark) -> str:
+    """Cómo se cita el tramo que abre una marca: «p. 3», «diapositiva 3», «hoja Notas»."""
+    if mark.group(3):
+        return f"hoja {mark.group(3)}"
+    return f"{'p.' if mark.group(1) == 'Página' else 'diapositiva'} {mark.group(2)}"
+
+
+def split_pages(text: str) -> list:
+    """Parte un texto por sus marcas de página/diapositiva/hoja en
+    [(ubicación|None, texto)]. Sin marcas (Word, TXT, notas pegadas) devuelve un
+    único tramo sin ubicación."""
+    text = text or ""
+    out: list = []
+    location, start = None, 0
+    for mark in _MARK_RE.finditer(text):
+        if text[start:mark.start()].strip():
+            out.append((location, text[start:mark.start()]))
+        location, start = _location(mark), mark.end()
+    if text[start:].strip():
+        out.append((location, text[start:]))
+    return out
+
+
 def build_index(pasted: str, docs: list) -> MaterialIndex:
-    """Índice del material completo: texto pegado + documentos [{"name","text"}]."""
+    """Índice del material completo: texto pegado + documentos [{"name","text"}].
+
+    Los fragmentos de un PDF no cruzan páginas y llevan la suya en `source`, para
+    que el LLM pueda citar «documento, p. N». Cada fragmento guarda además su
+    posición (`pos`) en el material: así los elegidos se pueden presentar en el
+    orden del documento y no en el del ranking."""
     chunks = chunk_text(pasted, source="Notas del curso")
     for d in docs:
-        chunks += chunk_text(d.get("text", ""), source=f"Documento «{d.get('name', '')}»")
+        name = f"Documento «{d.get('name', '')}»"
+        for location, text in split_pages(d.get("text", "")):
+            chunks += chunk_text(text, source=f"{name}, {location}" if location else name)
+    for pos, c in enumerate(chunks):
+        c["pos"] = pos
     return MaterialIndex(chunks)

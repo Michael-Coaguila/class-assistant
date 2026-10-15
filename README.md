@@ -63,6 +63,18 @@ uv pip install --python "C:\Users\<tú>\.venvs\class-assistant\Scripts\python.ex
     -r requirements.txt
 ```
 
+**Transcripción con GPU (opcional, NVIDIA).** Con el modelo en «Automático», la app usa
+`large-v3-turbo` en la tarjeta gráfica (más preciso y unas 4 veces más rápido que
+`small` en CPU) si encuentra las librerías de CUDA. Se instalan aparte porque pesan
+~2 GB y el instalador distribuible es solo-CPU:
+
+```powershell
+uv pip install --python "C:\Users\<tú>\.venvs\class-assistant\Scripts\python.exe" `
+    nvidia-cublas-cu12 "nvidia-cudnn-cu12>=9,<10"
+```
+
+Sin ellas (o si la GPU falla al arrancar) la app sigue en CPU con `small` y lo avisa.
+
 Ejecutar (desde la carpeta del proyecto):
 
 ```powershell

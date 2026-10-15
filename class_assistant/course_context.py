@@ -6,50 +6,280 @@ El contexto ayuda en DOS frentes:
     (hotwords en local, keyterm/prompt en la nube). No se usa como `initial_prompt`
     porque Whisper lo regurgita en los silencios (el TEMA "se decía" solo). `echo_phrases()`
     da las frases que, si aparecen solas, son ese eco del sesgo y hay que descartar.
-  · LLM: `llm_context()` arma un bloque (tema + términos + texto pegado + documentos) que
-    se inyecta en los prompts del asistente para que responda con precisión.
+  · LLM: `context_blocks()` entrega el material para los prompts del asistente: ENTERO
+    si cabe en el presupuesto del proveedor (lo normal: así el modelo conoce todos los
+    documentos, no retazos) o, si no cabe, un mapa de los documentos + los fragmentos
+    más relevantes por BM25.
 
 Persistencia: tema/términos viven en settings (cortos); el material largo (texto pegado +
 texto extraído de documentos) se guarda en un JSON aparte junto al ejecutable.
 
 Seguridad de hilos: el hilo principal (GUI) muta el material (add_document/clear/paste/
-reload) mientras los workers del LLM lo LEEN en `llm_context()`. Por eso `_docs`/`_pasted`
-se protegen con un Lock y se reasignan (no se mutan en sitio).
+reload) mientras los workers del LLM lo LEEN en `context_blocks()`. Por eso
+`_docs`/`_pasted` se protegen con un Lock y se reasignan (no se mutan en sitio).
 """
 
 import json
 import logging
 import os
+import posixpath
+import tempfile
 import threading
+import zipfile
 
-from class_assistant import retrieval
+from class_assistant import ocr, office_convert, retrieval
 from class_assistant.settings import _data_path
 
 _log = logging.getLogger(__name__)
 
 _MATERIAL_FILE = "class_assistant_course.json"
 _STT_PROMPT_CAP = 900        # ~150 tokens, bajo el límite ~224 del initial_prompt de Whisper
-_LLM_CONTEXT_CAP = 6000      # tope del bloque que se inyecta al LLM
-_DOC_TEXT_CAP = 20000        # texto guardado por documento (acota memoria/disco)
+_LEGACY_DOC_CAP = 20000      # recorte por documento de versiones anteriores (ver abajo)
+_DOC_TEXT_CAP = 1_500_000    # texto guardado por documento (~600 páginas; acota disco)
 _MAX_DOCS = 25               # nº máximo de documentos guardados
-_RETRIEVAL_TOP_K = 6         # fragmentos BM25 por consulta (antes del recorte por chars)
+_DEFAULT_BUDGET = 60_000     # presupuesto de material si el llamador no da el suyo
+_FRAGMENTS_CAP = 40_000      # tope de fragmentos BM25 por consulta cuando el material no cabe
+_FRAGMENTS_POOL = 400        # candidatos BM25 a considerar antes de recortar por caracteres
+_MAP_PREVIEW = 240           # caracteres del arranque de cada documento en el mapa
 
 
-def _extract_text(path: str) -> str:
-    """Extrae texto de .txt/.md/.pdf/.docx. Lanza ValueError si el formato no es soportado."""
+# Una página de PDF o una diapositiva con menos texto que esto se considera "sin
+# texto" (escaneada, o una foto con un título): se intenta leer por OCR.
+_MIN_PAGE_CHARS = 25
+_MIN_SLIDE_CHARS = 80
+# Imágenes de una diapositiva que merece la pena pasar por OCR: formatos que Windows
+# decodifica y con peso suficiente para no ser un logotipo o un icono.
+_OCR_IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".bmp", ".gif", ".tif", ".tiff")
+_OCR_IMAGE_MIN_BYTES = 15_000
+
+
+def _extract_text(path: str, progress=None) -> str:
+    """Extrae el texto de un documento del curso: PDF, Word, PowerPoint, Excel
+    (también en sus formatos antiguos .doc/.ppt/.xls, que se convierten con el Office
+    instalado) y texto plano (.txt/.md/.csv). Lo que no tiene texto —un PDF escaneado,
+    una diapositiva que es una foto— se lee por OCR. `progress(mensaje)` informa de
+    los pasos lentos. Lanza ValueError si el formato no es soportado."""
     ext = os.path.splitext(path)[1].lower()
-    if ext in (".txt", ".md", ""):
+    if ext in (".txt", ".md", ".markdown", ".csv", ""):
         with open(path, encoding="utf-8", errors="ignore") as f:
             return f.read()
+    if ext == ".pptx":
+        return _extract_pptx(path)
+    if ext in (".xlsx", ".xlsm"):
+        return _extract_xlsx(path)
+    if office_convert.can_convert(ext):
+        if progress is not None:
+            progress("convirtiendo con Office…")
+        with tempfile.TemporaryDirectory(prefix="class_assistant_") as tmp:
+            return _extract_text(office_convert.convert(path, tmp), progress)
     if ext == ".pdf":
-        from pypdf import PdfReader
-        reader = PdfReader(path)
-        return "\n".join((page.extract_text() or "") for page in reader.pages)
+        return _extract_pdf(path, progress)
     if ext == ".docx":
-        import docx
-        doc = docx.Document(path)
-        return "\n".join(p.text for p in doc.paragraphs)
+        return _extract_docx(path)
+    if ext in _OCR_IMAGE_EXTS:
+        # Una foto de la pizarra o una captura suelta: su texto, por OCR.
+        with open(path, "rb") as f:
+            return ocr.ocr_image_bytes(f.read())
     raise ValueError(f"Formato no soportado: {ext or '(sin extensión)'}")
+
+
+def _extract_pdf(path: str, progress=None) -> str:
+    """Texto de un PDF con marca de página delante de cada una (permite citar
+    «documento, p. N»). Las páginas sin texto (escaneadas) se leen por OCR."""
+    from pypdf import PdfReader
+
+    texts = {n: (page.extract_text() or "").strip()
+             for n, page in enumerate(PdfReader(path).pages, start=1)}
+    scanned = [n for n, text in texts.items() if len(text) < _MIN_PAGE_CHARS]
+    if scanned and ocr.is_available():
+        def report(done, total):
+            if progress is not None:
+                progress(f"leyendo páginas escaneadas (OCR) {done}/{total}…")
+        for n, text in ocr.ocr_pdf_pages(path, scanned, progress=report).items():
+            if len(text) > len(texts[n]):
+                texts[n] = text
+    return "\n\n".join(f"{retrieval.PAGE_MARK.format(n=n)}\n{text}"
+                       for n, text in texts.items() if text)
+
+
+def _extract_docx(path: str) -> str:
+    """Párrafos Y tablas de un .docx, en el orden del documento. `doc.paragraphs` solo
+    ve los párrafos sueltos: las tablas (rúbricas, cronogramas, cuadros comparativos
+    — justo lo que más se pregunta) quedaban fuera."""
+    import docx
+    from docx.table import Table
+    from docx.text.paragraph import Paragraph
+
+    doc = docx.Document(path)
+    out = []
+    for el in doc.element.body.iterchildren():
+        kind = el.tag.rsplit("}", 1)[-1]
+        if kind == "p":
+            out.append(Paragraph(el, doc).text)
+        elif kind == "tbl":
+            for row in Table(el, doc).rows:
+                cells: list = []
+                for cell in row.cells:   # una celda combinada se repite: no duplicarla
+                    text = " ".join(cell.text.split())
+                    if not cells or cells[-1] != text:
+                        cells.append(text)
+                out.append(" | ".join(cells))
+    return "\n".join(out)
+
+
+_NS_DRAWING = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
+_NS_SLIDES = "{http://schemas.openxmlformats.org/presentationml/2006/main}"
+_NS_REL_ID = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
+
+
+def _zip_xml(z, part):
+    """Parte XML de un zip de Office. defusedxml y no xml.etree: un documento bajado
+    del aula virtual es entrada no confiable (entidades externas, "billion laughs")."""
+    from defusedxml import ElementTree
+    return ElementTree.fromstring(z.read(part))
+
+
+def _zip_target(base_dir: str, target: str) -> str:
+    """Ruta dentro del zip del Target de una relación (relativo o absoluto)."""
+    if target.startswith("/"):
+        return target.lstrip("/")
+    return posixpath.normpath(posixpath.join(base_dir, target))
+
+
+def _pptx_text(el) -> str:
+    """Texto de un elemento: sus tramos (<a:t>) unidos, con los espacios normalizados."""
+    return " ".join("".join(t.text or "" for t in el.iter(_NS_DRAWING + "t")).split())
+
+
+def _pptx_lines(root) -> list:
+    """Un renglón por párrafo y, para las tablas, uno por FILA con las celdas
+    separadas por «|» (sin esto un cuadro comparativo sale como una lista de celdas
+    sueltas y se pierde qué va con qué)."""
+    in_table = {p for tbl in root.iter(_NS_DRAWING + "tbl")
+                for p in tbl.iter(_NS_DRAWING + "p")}
+    out = []
+    for el in root.iter():
+        if el.tag == _NS_DRAWING + "tbl":
+            for row in el.iter(_NS_DRAWING + "tr"):
+                cells = [_pptx_text(c) for c in row.iter(_NS_DRAWING + "tc")]
+                if any(cells):
+                    out.append(" | ".join(cells))
+        elif el.tag == _NS_DRAWING + "p" and el not in in_table:
+            line = _pptx_text(el)
+            if line:
+                out.append(line)
+    return out
+
+
+def _pptx_notes(z, names, part: str) -> str:
+    """Notas del orador de una diapositiva ("" si no tiene): suelen traer la
+    explicación que la diapositiva omite."""
+    rel_part = posixpath.join(posixpath.dirname(part), "_rels",
+                              posixpath.basename(part) + ".rels")
+    if rel_part not in names:
+        return ""
+    for rel in _zip_xml(z, rel_part):
+        if (rel.get("Type") or "").endswith("/notesSlide"):
+            notes_part = _zip_target(posixpath.dirname(part), rel.get("Target") or "")
+            if notes_part in names:
+                # El número de diapositiva viaja en las notas como un renglón suelto.
+                return " ".join(x for x in _pptx_lines(_zip_xml(z, notes_part))
+                                if not x.isdigit())
+    return ""
+
+
+def _pptx_image_text(z, names, part: str) -> list:
+    """Texto (OCR) de las imágenes de una diapositiva casi sin texto: la típica
+    captura de pantalla o foto de pizarra pegada como imagen."""
+    rel_part = posixpath.join(posixpath.dirname(part), "_rels",
+                              posixpath.basename(part) + ".rels")
+    if rel_part not in names or not ocr.is_available():
+        return []
+    out = []
+    for rel in _zip_xml(z, rel_part):
+        if not (rel.get("Type") or "").endswith("/image"):
+            continue
+        image = _zip_target(posixpath.dirname(part), rel.get("Target") or "")
+        if image not in names or not image.lower().endswith(_OCR_IMAGE_EXTS):
+            continue
+        if z.getinfo(image).file_size < _OCR_IMAGE_MIN_BYTES:
+            continue
+        text = " ".join(ocr.ocr_image_bytes(z.read(image)).split())
+        if len(text) >= _MIN_PAGE_CHARS:
+            out.append("Texto en imagen: " + text)
+    return out
+
+
+def _extract_pptx(path: str) -> str:
+    """Texto de cada diapositiva de un .pptx (títulos, viñetas, tablas y notas del
+    orador), en el orden de la presentación y con marca de diapositiva para citar.
+
+    Sin python-pptx a propósito: un .pptx es un zip de XML y aquí solo hace falta el
+    texto; python-pptx arrastraría Pillow (binario) al instalador."""
+    slides = []
+    with zipfile.ZipFile(path) as z:
+        names = set(z.namelist())
+        rels = {r.get("Id"): r.get("Target")
+                for r in _zip_xml(z, "ppt/_rels/presentation.xml.rels")}
+        # El orden REAL es el de presentation.xml: los archivos slideN.xml conservan
+        # su número aunque el profesor reordene las diapositivas.
+        order = [rels.get(s.get(_NS_REL_ID))
+                 for s in _zip_xml(z, "ppt/presentation.xml").iter(_NS_SLIDES + "sldId")]
+        for n, target in enumerate((t for t in order if t), start=1):
+            part = _zip_target("ppt", target)
+            if part not in names:
+                continue
+            body = _pptx_lines(_zip_xml(z, part))
+            if sum(len(line) for line in body) < _MIN_SLIDE_CHARS:
+                body += _pptx_image_text(z, names, part)
+            notes = _pptx_notes(z, names, part)
+            if notes:
+                body.append("Notas del orador: " + notes)
+            if body:
+                slides.append(retrieval.SLIDE_MARK.format(n=n) + "\n" + "\n".join(body))
+    return "\n\n".join(slides)
+
+
+def _cell_text(value) -> str:
+    """Valor de una celda de Excel como texto legible."""
+    import datetime
+
+    if value is None:
+        return ""
+    if isinstance(value, datetime.datetime):
+        # Una fecha sin hora no debe leerse "2026-10-14 00:00:00".
+        midnight = value.time() == datetime.time(0, 0)
+        return value.date().isoformat() if midnight else value.isoformat(sep=" ",
+                                                                         timespec="minutes")
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    return " ".join(str(value).split())
+
+
+def _extract_xlsx(path: str) -> str:
+    """Hojas de un Excel como tablas de texto (una fila por línea, celdas separadas
+    por «|»), con marca de hoja para citar. `data_only`: el RESULTADO de las fórmulas
+    que Excel guardó, no la fórmula; openpyxl además convierte las fechas, que en el
+    archivo son números de serie."""
+    import openpyxl
+
+    wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
+    try:
+        sheets = []
+        for ws in wb.worksheets:
+            rows = []
+            for row in ws.iter_rows(values_only=True):
+                cells = [_cell_text(v) for v in row]
+                while cells and not cells[-1]:
+                    cells.pop()           # columnas vacías a la derecha
+                if any(cells):
+                    rows.append(" | ".join(cells))
+            if rows:
+                sheets.append(retrieval.SHEET_MARK.format(name=ws.title) + "\n"
+                              + "\n".join(rows))
+        return "\n\n".join(sheets)
+    finally:
+        wb.close()
 
 
 class CourseContext:
@@ -124,12 +354,28 @@ class CourseContext:
         with self._lock:
             return [d["name"] for d in self._docs]
 
-    def add_document(self, path: str) -> str:
-        """Extrae el texto de un documento y lo añade. Devuelve el nombre; lanza al fallar."""
+    def doc_sizes(self) -> dict:
+        """{nombre: caracteres de texto extraído} (para mostrarlo en la UI)."""
+        with self._lock:
+            return {d["name"]: len(d.get("text", "")) for d in self._docs}
+
+    def legacy_truncated_docs(self) -> list:
+        """Documentos que una versión anterior guardó RECORTADOS a 20 000 caracteres
+        (solo se conservó el principio). El archivo original no se guarda, así que
+        solo el usuario puede recuperar el resto volviendo a adjuntarlos."""
+        with self._lock:
+            return [d["name"] for d in self._docs
+                    if len(d.get("text", "")) == _LEGACY_DOC_CAP]
+
+    def add_document(self, path: str, progress=None) -> str:
+        """Extrae el texto de un documento y lo añade. Devuelve el nombre; lanza al
+        fallar. Puede tardar (conversión con Office, OCR de un PDF escaneado):
+        `progress(mensaje)` informa del paso en curso."""
         name = os.path.basename(path)
-        text = (_extract_text(path) or "").strip()   # I/O fuera del lock
+        text = (_extract_text(path, progress) or "").strip()   # I/O fuera del lock
         if not text:
-            raise ValueError("No se pudo extraer texto (¿PDF escaneado o solo imágenes?).")
+            raise ValueError("no se pudo extraer texto, ni siquiera por OCR (¿imágenes "
+                             "sin texto legible?).")
         text = text[:_DOC_TEXT_CAP]
         with self._lock:
             # De-duplicar por nombre + reasignar la lista (no append in-place) para no
@@ -185,57 +431,67 @@ class CourseContext:
             self._index = index
         return index
 
-    def llm_context(self, query=None, max_chars=_LLM_CONTEXT_CAP) -> str:
-        """Bloque de contexto para el LLM. Con `query` (la pregunta del alumno o las
-        últimas líneas de la clase) y material que NO cabe entero, se seleccionan los
-        fragmentos más relevantes por BM25 en vez de truncar los primeros N chars."""
-        # Instantánea coherente: fija tema/términos/material UNA vez, para que el GUI no
-        # los cambie a mitad de construir el bloque (mezclando valores viejos y nuevos).
+    def context_blocks(self, query=None, budget=_DEFAULT_BUDGET):
+        """Material del curso para un prompt → (estable, variable).
+
+        · `estable`: lo que NO cambia de una petición a otra — curso, tema, términos
+          y, si cabe en `budget`, TODO el material tal cual. Va al principio del
+          system prompt: como el arranque de cada petición es idéntico, los
+          proveedores con caché de prefijo (DeepSeek) lo cobran casi a cero.
+        · `variable`: solo cuando el material NO cabe. `estable` lleva entonces un
+          mapa de los documentos y aquí van los fragmentos más relevantes para
+          `query` (BM25), en el orden del documento. Sin `query` queda vacío.
+
+        Bloques vacíos = "". El llamador decide cómo envolverlos."""
         folder, topic, terms = self.folder, self.topic, self.terms
         with self._lock:
             pasted = self._pasted
             docs = list(self._docs)
-        chunks = []
-        if folder:
-            chunks.append(f"Curso: {folder}")
-        if topic:
-            chunks.append(f"Tema de la clase: {topic}")
-        if terms:
-            chunks.append(f"Términos clave: {terms}")
-        header_len = sum(len(c) + 2 for c in chunks)
+        head = [line for line in (
+            f"Curso: {folder}" if folder else "",
+            f"Tema de la clase: {topic}" if topic else "",
+            f"Términos clave: {terms}" if terms else "") if line]
+        blocks = ["\n".join(head)] if head else []
 
         material = []
         if pasted:
-            material.append("Notas del curso:\n" + pasted)
+            material.append("=== Notas del curso ===\n" + pasted)
         for d in docs:
-            material.append(f"Documento «{d['name']}»:\n{d['text']}")
-        material_len = sum(len(m) + 2 for m in material)
+            material.append(f"=== Documento «{d['name']}» ===\n{d['text']}")
+        if not material:
+            return "\n\n".join(blocks), ""
+        if sum(len(m) + 2 for m in material) <= budget:
+            return "\n\n".join(blocks + material), ""
 
-        if material and header_len + material_len > max_chars and (query or "").strip():
-            # Material largo + consulta: retrieval en vez de truncado ciego.
-            hits = self._get_index().search(query, top_k=_RETRIEVAL_TOP_K)
-            budget = max_chars - header_len
+        # No cabe: mapa (para que el modelo sepa QUÉ documentos existen aunque no los
+        # vea enteros) + fragmentos relevantes para la consulta.
+        doc_map = ["El material es extenso: aquí solo ves fragmentos. Documentos:"]
+        if pasted:
+            doc_map.append(f"- Notas del curso ({len(pasted):,} caracteres)")
+        for d in docs:
+            preview = " ".join(d["text"][:_MAP_PREVIEW * 2].split())[:_MAP_PREVIEW]
+            doc_map.append(f"- «{d['name']}» ({len(d['text']):,} caracteres). "
+                           f"Empieza: {preview}…")
+        stable = "\n\n".join(blocks + ["\n".join(doc_map)])
+
+        variable = ""
+        if (query or "").strip():
+            room = min(budget, _FRAGMENTS_CAP)
             picked = []
-            for h in hits:
-                frag = f"{h['source']} (fragmento relevante):\n{h['text']}"
-                if budget - len(frag) - 2 < 0:
+            for h in self._get_index().search(query, top_k=_FRAGMENTS_POOL):
+                cost = len(h["source"]) + len(h["text"]) + 6
+                if room - cost < 0:
                     break
-                picked.append(frag)
-                budget -= len(frag) + 2
-            if picked:
-                chunks += picked
-                chunks.append("[…mostrando solo los fragmentos del material más "
-                              "relevantes para la consulta…]")
-                return "\n\n".join(chunks).strip()
-            # Sin resultados (consulta sin señal): caer al stuffing de siempre.
+                picked.append(h)
+                room -= cost
+            picked.sort(key=lambda h: h.get("pos", 0))   # orden de lectura, no de ranking
+            variable = "\n\n".join(f"[{h['source']}]\n{h['text']}" for h in picked)
+        return stable, variable
 
-        chunks += material
-        block = "\n\n".join(chunks).strip()
-        if len(block) > max_chars:
-            block = block[:max_chars] + "\n[…material truncado…]"
-        return block
+    def has_material(self) -> bool:
+        """¿Hay documentos o notas pegadas? (el tema y los términos no cuentan)."""
+        with self._lock:
+            return bool(self._pasted or self._docs)
 
     def has_content(self) -> bool:
-        with self._lock:
-            material = bool(self._pasted or self._docs)
-        return bool(self.folder or self.topic or self.terms or material)
+        return bool(self.folder or self.topic or self.terms or self.has_material())
