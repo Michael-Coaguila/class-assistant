@@ -1,6 +1,7 @@
 """Estilos Qt compartidos de la interfaz (tema oscuro del overlay)."""
 
-
+import os
+import tempfile
 
 # ── Estilos ────────────────────────────────────────────────────────────────────
 _SCROLLBAR = (
@@ -91,6 +92,24 @@ _SETTINGS_STYLE = (
     " QComboBox, QLineEdit { background: #11141c; color: #e6e6e6; border: 1px solid #2a2e3a;"
     " border-radius: 7px; padding: 7px 9px; font-size: 12px; }"
     " QLineEdit:focus, QComboBox:focus { border: 1px solid #2980B9; }"
+    # Zona de la flecha del desplegable: sin esto Qt pinta ahi su boton nativo, un
+    # recuadro que rompe la esquina redondeada de la caja.
+    " QComboBox::drop-down { subcontrol-origin: padding; subcontrol-position: center right;"
+    " width: 26px; border: none; background: transparent; }"
+    # Combo editable (curso): su campo de texto interno no lleva caja propia.
+    " QComboBox QLineEdit { background: transparent; border: none; padding: 0; }"
+    # Campos numéricos: sin esto salen con el aspecto nativo de Windows (fondo blanco y
+    # texto negro) en mitad del tema oscuro.
+    " QSpinBox { background: #11141c; color: #e6e6e6; border: 1px solid #2a2e3a;"
+    " border-radius: 7px; padding: 7px 9px; font-size: 12px; }"
+    " QSpinBox:focus { border: 1px solid #2980B9; }"
+    " QSpinBox::up-button, QSpinBox::down-button { subcontrol-origin: border; width: 22px;"
+    " border: none; background: transparent; }"
+    " QSpinBox::up-button { subcontrol-position: top right; margin: 3px 3px 0 0; }"
+    " QSpinBox::down-button { subcontrol-position: bottom right; margin: 0 3px 3px 0; }"
+    " QSpinBox::up-button:hover, QSpinBox::down-button:hover { background: #2a2e3a;"
+    " border-radius: 4px; }"
+    " QCheckBox { color: #cdd6e0; font-size: 12px; background: transparent; }"
     " QComboBox QAbstractItemView { background: #1e1e2a; color: #e6e6e6;"
     " selection-background-color: #2980B9; outline: none; }"
     " QScrollArea { background: transparent; border: none; }"
@@ -98,6 +117,52 @@ _SETTINGS_STYLE = (
     " padding: 8px 14px; font-size: 12px; } QPushButton:hover { background: #3a3f4d; }"
     " QPushButton#save { background: #27AE60; color: white; font-weight: 500; }"
     " QPushButton#save:hover { background: #2ecc71; }"
+    " QPushButton:disabled { color: #6b7280; }"
+    # Acción destructiva (borrar el historial): se distingue del resto.
+    " QPushButton#danger { background: transparent; color: #ff8a80;"
+    " border: 1px solid #5a2e2e; }"
+    " QPushButton#danger:hover { background: #3a2226; }"
     + _SCROLLBAR)
+
+_ARROW_COLOR = "#9aa3b0"
+_arrow_style_cache = None
+
+
+def spin_arrow_style() -> str:
+    """Hoja de estilo con las flechas de los QSpinBox y QComboBox. Al estilizar sus
+    botones Qt deja de dibujar las flechas nativas, y QSS no sabe pintar triángulos:
+    hay que darle una imagen. Se generan una vez (en la carpeta temporal, con variante @2x para pantallas
+    escaladas) y se reutilizan. Necesita que exista la QApplication."""
+    global _arrow_style_cache
+    if _arrow_style_cache is not None:
+        return _arrow_style_cache
+    from PyQt5.QtCore import QPointF, Qt
+    from PyQt5.QtGui import QColor, QPainter, QPixmap, QPolygonF
+
+    folder = os.path.join(tempfile.gettempdir(), "class_assistant_ui")
+    os.makedirs(folder, exist_ok=True)
+    rules = []
+    for name, up in (("up", True), ("down", False)):
+        for scale, suffix in ((1, ""), (2, "@2x")):
+            w, h = 8 * scale, 5 * scale
+            pix = QPixmap(w, h)
+            pix.fill(Qt.transparent)
+            painter = QPainter(pix)
+            painter.setRenderHint(QPainter.Antialiasing)
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor(_ARROW_COLOR))
+            tip, base = (0.0, float(h)) if up else (float(h), 0.0)
+            painter.drawPolygon(QPolygonF([QPointF(w / 2, tip), QPointF(0.0, base),
+                                           QPointF(float(w), base)]))
+            painter.end()
+            pix.save(os.path.join(folder, f"spin_{name}{suffix}.png"))
+        path = os.path.join(folder, f"spin_{name}.png").replace("\\", "/")
+        rules.append(f" QSpinBox::{name}-arrow {{ image: url({path}); width: 8px; height: 5px; }}")
+        if not up:   # la misma flecha sirve para los desplegables
+            rules.append(f" QComboBox::down-arrow {{ image: url({path}); width: 8px;"
+                         " height: 5px; }")
+    _arrow_style_cache = "".join(rules)
+    return _arrow_style_cache
+
 
 _OPACITY_PRESETS = (100, 85, 70, 55, 40)

@@ -301,3 +301,88 @@ def test_search_sessions_dedup_por_sesion_y_busca_en_qa(tmp_path):
 
 def test_search_sessions_sin_resultados(tmp_path):
     assert session_store.search_sessions("nada", base_dir=str(tmp_path)) == []
+
+
+# ── Resumen diferido: la última clase con contenido que quedó sin resumir ─────
+
+def _clase(tmp_path, name, started, lines, summary=False):
+    """Escribe una sesión mínima con `lines` líneas de transcripción."""
+    import json
+    path = tmp_path / f"{name}.jsonl"
+    events = [{"type": "meta", "started": started, "topic": name, "course": "Redes"}]
+    events += [{"type": "transcript", "speaker": "Prof", "text": f"línea {i}"}
+               for i in range(lines)]
+    if summary:
+        events.append({"type": "summary", "text": "# Resumen"})
+    path.write_text("\n".join(json.dumps(e, ensure_ascii=False) for e in events),
+                    encoding="utf-8")
+    return str(path)
+
+
+def _ahora():
+    from datetime import datetime
+    return datetime(2026, 10, 13, 9, 0)
+
+
+def test_pendiente_es_la_ultima_clase_sin_resumen(tmp_path):
+    _clase(tmp_path, "lunes", "2026-10-05T19:00:00", 80, summary=True)
+    ayer = _clase(tmp_path, "ayer", "2026-10-12T19:00:00", 80)
+    found = session_store.latest_without_summary(7, 20, base_dir=str(tmp_path), now=_ahora())
+    assert found["path"] == ayer and found["topic"] == "ayer"
+
+
+def test_si_la_ultima_ya_tiene_resumen_no_se_ofrece_nada(tmp_path):
+    _clase(tmp_path, "vieja", "2026-10-10T19:00:00", 80)             # sin resumen, pero…
+    _clase(tmp_path, "ayer", "2026-10-12T19:00:00", 80, summary=True)  # …la última sí tiene
+    assert session_store.latest_without_summary(
+        7, 20, base_dir=str(tmp_path), now=_ahora()) is None
+
+
+def test_una_prueba_de_microfono_no_tapa_a_la_clase_real(tmp_path):
+    ayer = _clase(tmp_path, "ayer", "2026-10-12T19:00:00", 80)
+    _clase(tmp_path, "prueba", "2026-10-13T08:55:00", 2)             # más nueva, casi vacía
+    found = session_store.latest_without_summary(7, 20, base_dir=str(tmp_path), now=_ahora())
+    assert found["path"] == ayer
+
+
+def test_una_clase_antigua_no_se_ofrece(tmp_path):
+    _clase(tmp_path, "hace_un_mes", "2026-09-10T19:00:00", 80)
+    assert session_store.latest_without_summary(
+        7, 20, base_dir=str(tmp_path), now=_ahora()) is None
+
+
+def test_sin_sesiones_no_hay_pendiente(tmp_path):
+    assert session_store.latest_without_summary(7, 20, base_dir=str(tmp_path)) is None
+
+
+# ── Purga de arranque: solo con los ajustes del propio usuario ────────────────
+
+class _Ajustes(dict):
+    """Ajustes falsos: un dict con el indicador de origen de Settings."""
+
+    def __init__(self, loaded_from_file, **values):
+        super().__init__(**values)
+        self.loaded_from_file = loaded_from_file
+
+
+def test_purga_de_arranque_respeta_la_retencion_del_usuario(tmp_path):
+    vieja = _sesion_con_mtime(tmp_path, "vieja.jsonl", age_days=120)
+    nueva = _sesion_con_mtime(tmp_path, "nueva.jsonl", age_days=5)
+    ajustes = _Ajustes(True, session_retention_days=90)
+    assert session_store.purge_per_settings(ajustes, base_dir=str(tmp_path)) == 1
+    assert not os.path.exists(vieja) and os.path.exists(nueva)
+
+
+def test_purga_de_arranque_no_borra_con_ajustes_que_no_son_del_usuario(tmp_path):
+    # El incidente: ajustes reiniciados (respaldo viejo / por defecto) con retención 90.
+    vieja = _sesion_con_mtime(tmp_path, "vieja.jsonl", age_days=120)
+    ajustes = _Ajustes(False, session_retention_days=90)
+    assert session_store.purge_per_settings(ajustes, base_dir=str(tmp_path)) == 0
+    assert os.path.exists(vieja)
+
+
+def test_purga_de_arranque_con_conservar_todo(tmp_path):
+    vieja = _sesion_con_mtime(tmp_path, "vieja.jsonl", age_days=400)
+    assert session_store.purge_per_settings(
+        _Ajustes(True, session_retention_days=0), base_dir=str(tmp_path)) == 0
+    assert os.path.exists(vieja)

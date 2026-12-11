@@ -51,26 +51,40 @@ def _legacy_dir() -> str:
     return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
+# Archivos/carpetas que delatan que la carpeta de datos YA es del usuario.
+_USER_DATA_NAMES = ("class_assistant_settings.json", "class_assistant_settings.json.bak",
+                    "class_assistant_course.json", "sessions")
+
+
 def migrate_legacy_data() -> None:
     """Migración única desde la ubicación vieja (junto al script) a %APPDATA%.
 
     Copia settings (+ .bak), el material del curso y las sesiones. No borra los
     originales (el directorio viejo puede estar sincronizado a la nube; borrar
-    ahí es decisión del usuario). Idempotente: si ya hay settings nuevos, no hace nada.
+    ahí es decisión del usuario).
+
+    Solo actúa sobre una carpeta de datos VACÍA y nunca pisa un archivo existente.
+    Antes bastaba con que faltara settings.json para volver a migrar: un ajuste
+    desaparecido un instante (guardado a medias, archivo movido) hacía que la app
+    restaurase encima los ajustes y el material de meses atrás — y, con ellos, el
+    borrado por antigüedad en su valor por defecto. Así se perdieron 30 clases.
     """
     import shutil
 
-    new_settings = _data_path(Settings.FILENAME)
+    new_dir = _appdata_dir()
     old_dir = _legacy_dir()
     old_settings = os.path.join(old_dir, Settings.FILENAME)
-    if os.path.exists(new_settings) or not os.path.exists(old_settings):
+    if not os.path.exists(old_settings):
+        return
+    if any(os.path.exists(os.path.join(new_dir, name)) for name in _USER_DATA_NAMES):
         return
     # Nombres literales para no importar course_context/session_store (ciclo de imports).
     for name in (Settings.FILENAME, Settings.FILENAME + ".bak", "class_assistant_course.json"):
         src = os.path.join(old_dir, name)
-        if os.path.exists(src):
+        dst = _data_path(name)
+        if os.path.exists(src) and not os.path.exists(dst):
             try:
-                shutil.copy2(src, _data_path(name))
+                shutil.copy2(src, dst)
             except Exception as e:
                 _log.warning("No se pudo migrar %s: %s", name, e)
     old_sessions = os.path.join(old_dir, "sessions")
@@ -81,7 +95,7 @@ def migrate_legacy_data() -> None:
         except Exception as e:
             _log.warning("No se pudieron migrar las sesiones: %s", e)
     _log.warning("Datos migrados a %s (los originales siguen en %s; puedes borrarlos).",
-                 _appdata_dir(), old_dir)
+                 new_dir, old_dir)
 
 
 # ── Cifrado DPAPI de claves API (ligado al usuario de Windows) ────────────────
@@ -140,8 +154,9 @@ _DEFAULTS: dict[str, Any] = {
     "llm_model_fast": "deepseek-v4-flash",      # rápido (modo sin pensar): respuestas en vivo
     "llm_model_deep": "deepseek-v4-pro",        # a fondo: preguntas difíciles (Fase 3)
 
-    # Visión (explicar diapositivas): la API de DeepSeek es SOLO texto, así que las
-    # capturas usan un proveedor aparte. Gemini tiene nivel gratuito con visión.
+    # Visión (explicar capturas): proveedor de RESPALDO para cuando el LLM principal no
+    # ve imágenes o las rechaza (DeepSeek-Flash sí las ve y se usa primero; el modelo
+    # Pro no). Gemini tiene nivel gratuito con visión.
     "vision_provider": "gemini",   # gemini | openai (compatible) | anthropic
     "vision_api_key": "",
     "vision_base_url": "",         # solo para openai-compatible
@@ -149,7 +164,9 @@ _DEFAULTS: dict[str, Any] = {
 
     # STT (transcripción): local | cloud
     "stt_backend": "local",        # local | cloud
-    "stt_model": "small",          # (local) tiny|base|small|medium|large-v3
+    # (local) auto = large-v3-turbo con GPU, small sin ella | tiny|base|small|medium|
+    # large-v3|large-v3-turbo|distil-large-v3
+    "stt_model": "auto",
     "stt_device": "auto",          # (local) auto|cuda|cpu
     "stt_language": "es",
     # STT en la nube
@@ -176,7 +193,10 @@ _DEFAULTS: dict[str, Any] = {
 
     # Sesiones (historial de clases en disco)
     "sessions_enabled": True,        # guardar transcripción + Q&A de cada clase
-    "session_retention_days": 90,    # borrar clases más viejas que N días (0 = conservar todo)
+    # Borrar clases más viejas que N días. 0 = conservar todo, y es el valor por
+    # defecto a propósito: borrar datos del usuario tiene que ser una decisión suya,
+    # nunca lo que pasa cuando los ajustes se pierden o se reinician.
+    "session_retention_days": 0,
 
     # Comportamiento
     "privacy_notice_ack": False,   # aviso de privacidad (LLM en la nube) ya mostrado
@@ -190,6 +210,9 @@ _DEFAULTS: dict[str, Any] = {
     "course_folder": "",    # curso/carpeta que agrupa las clases, p. ej. "Redes de Computadoras"
     "course_topic": "",     # tema de LA CLASE, p. ej. "Subnetting y VLSM"
     "course_terms": "",     # términos técnicos separados por comas (sesgan el STT)
+    # Documentos del curso en las respuestas
+    "docs_priority": True,          # responder PRIMERO con el material adjunto, citando la fuente
+    "material_context_chars": 0,    # material por petición (caracteres); 0 = según el proveedor
 
     # Actualizaciones automáticas (solo app instalada; en desarrollo se desactiva solo)
     "update_check_enabled": True,
@@ -211,6 +234,11 @@ class Settings:
         # Claves API con problemas de cifrado: {setting: "ilegible" | "no_cifrada"}.
         # La UI lo consulta (secret_errors) para pedir la clave de nuevo o avisar.
         self._secret_errors = {}
+        # De dónde salieron los ajustes AL ARRANCAR: "file" (el archivo del usuario),
+        # "backup" (su .bak, porque el principal faltaba o estaba dañado) o "defaults".
+        # Las acciones destructivas solo se fían de "file" (ver `loaded_from_file`).
+        # No cambia al guardar: reescribir un respaldo viejo no lo vuelve fiable.
+        self._source = "defaults"
         self._load()
         # Materializar el archivo en el primer arranque para que el usuario pueda
         # editar su proveedor/clave de LLM a mano.
@@ -218,6 +246,12 @@ class Settings:
             self.save()
 
     # ── Carga / guardado ──────────────────────────────────────────────────────
+    @property
+    def loaded_from_file(self) -> bool:
+        """¿Estos ajustes son los que el usuario guardó (y no un respaldo viejo ni los
+        valores por defecto)? El borrado de clases por antigüedad lo exige."""
+        return self._source == "file"
+
     def _load(self):
         for src in (self._path, self._path + ".bak"):
             try:
@@ -236,6 +270,7 @@ class Settings:
                                 val = ""
                             merged[k] = val
                     self._data = merged
+                    self._source = "file" if src == self._path else "backup"
                     return
             except FileNotFoundError:
                 continue
@@ -263,11 +298,17 @@ class Settings:
         try:
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump(on_disk, f, ensure_ascii=False, indent=2)
+            # El respaldo se hace COPIANDO, no moviendo: si se mueve, entre ese paso y
+            # el replace de abajo settings.json no existe, y otro arranque de la app
+            # que mire justo entonces (o un movimiento que falle a medias) lo da por
+            # perdido. Con la copia, el archivo principal nunca deja de estar.
             if os.path.exists(self._path):
                 try:
-                    os.replace(self._path, self._path + ".bak")
-                except Exception:
-                    pass
+                    import shutil
+                    shutil.copy2(self._path, self._path + ".bak.tmp")
+                    os.replace(self._path + ".bak.tmp", self._path + ".bak")
+                except Exception as e:
+                    _log.warning("No se pudo actualizar el respaldo de settings: %s", e)
             os.replace(tmp, self._path)
         except Exception as e:
             _log.warning("No se pudo guardar settings: %s", e)
@@ -323,8 +364,8 @@ class Settings:
         }
 
     def vision_config(self) -> dict:
-        """Config del proveedor de VISIÓN (diapositivas). Es un cliente aparte porque la
-        API de DeepSeek es solo texto (verificado: rechaza image_url con 400)."""
+        """Config del proveedor de VISIÓN (capturas): cliente aparte que sirve de
+        respaldo cuando el LLM principal no admite imágenes."""
         model = self._data.get("vision_model", "")
         return {
             "provider": self._data.get("vision_provider", "gemini"),

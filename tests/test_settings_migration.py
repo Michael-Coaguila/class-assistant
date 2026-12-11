@@ -81,6 +81,91 @@ def test_sin_datos_viejos_no_hace_nada(isolated_dirs):
     assert not (new_dir / mod.Settings.FILENAME).exists()
 
 
+# ── Regresión del incidente del 2026-10-13 ───────────────────────────────────
+# settings.json desapareció un momento de %APPDATA% (lo movió otro proceso). La app,
+# al arrancar, volvió a migrar los datos de julio ENCIMA de los actuales y, con los
+# ajustes de entonces (retención por defecto de 90 días), borró 30 clases.
+
+def _legacy_completo(legacy):
+    _write_legacy(legacy, mod.Settings.FILENAME, {"course_folder": "curso de julio"})
+    _write_legacy(legacy, mod.Settings.FILENAME + ".bak", {"course_folder": "curso de julio"})
+    _write_legacy(legacy, "class_assistant_course.json", {"docs": ["material de julio"]})
+    (legacy / "sessions").mkdir()
+    (legacy / "sessions" / "julio.jsonl").write_text("{}", encoding="utf-8")
+
+
+@pytest.mark.parametrize("superviviente", [
+    mod.Settings.FILENAME + ".bak", "class_assistant_course.json", "sessions"])
+def test_no_se_vuelve_a_migrar_si_queda_cualquier_dato_del_usuario(isolated_dirs, superviviente):
+    new_dir, legacy = isolated_dirs
+    _legacy_completo(legacy)
+    new_dir.mkdir(parents=True)
+    if superviviente == "sessions":
+        (new_dir / "sessions").mkdir()
+    else:
+        (new_dir / superviviente).write_text(json.dumps({"mio": True}), encoding="utf-8")
+
+    mod.migrate_legacy_data()        # settings.json falta, pero la carpeta NO está vacía
+
+    assert not (new_dir / mod.Settings.FILENAME).exists()      # no se restauró julio
+    assert not (new_dir / "sessions" / "julio.jsonl").exists()
+    if superviviente != "sessions":
+        assert json.loads((new_dir / superviviente).read_text(encoding="utf-8")) == {"mio": True}
+
+
+def test_ajustes_perdidos_se_recuperan_del_respaldo_propio_no_de_julio(isolated_dirs):
+    new_dir, legacy = isolated_dirs
+    _legacy_completo(legacy)
+    new_dir.mkdir(parents=True)
+    (new_dir / (mod.Settings.FILENAME + ".bak")).write_text(
+        json.dumps({"course_folder": "mi curso de hoy"}), encoding="utf-8")
+    mod.migrate_legacy_data()
+    s = mod.Settings()
+    assert s.get("course_folder") == "mi curso de hoy"
+    assert s.loaded_from_file is False            # vino del respaldo: no es de fiar para borrar
+
+
+def test_guardar_nunca_deja_la_carpeta_sin_settings(isolated_dirs, monkeypatch):
+    s = mod.Settings()
+    s.set("course_topic", "uno")
+    real_replace = mod.os.replace
+    vistos = []
+
+    def replace_vigilado(src, dst):
+        vistos.append(os.path.exists(s._path))    # ¿existe el principal en ESTE instante?
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(mod.os, "replace", replace_vigilado)
+    s.set("course_topic", "dos")
+    assert vistos and all(vistos)
+    assert mod.Settings().get("course_topic") == "dos"
+
+
+def test_guardar_conserva_la_version_anterior_como_respaldo(isolated_dirs):
+    s = mod.Settings()
+    s.set("course_topic", "uno")
+    s.set("course_topic", "dos")
+    bak = json.loads(open(s._path + ".bak", encoding="utf-8").read())
+    assert bak["course_topic"] == "uno"
+    assert not os.path.exists(s._path + ".bak.tmp") and not os.path.exists(s._path + ".tmp")
+
+
+def test_origen_de_los_ajustes(isolated_dirs):
+    new_dir, _ = isolated_dirs
+    assert mod.Settings().loaded_from_file is False          # primer arranque: por defecto
+    assert mod.Settings().loaded_from_file is True           # ya existe su archivo
+    os.remove(str(new_dir / mod.Settings.FILENAME))
+    (new_dir / (mod.Settings.FILENAME + ".bak")).write_text(
+        json.dumps({"session_retention_days": 90}), encoding="utf-8")
+    s = mod.Settings()                                       # carga el respaldo y lo rematerializa
+    assert s.get("session_retention_days") == 90
+    assert s.loaded_from_file is False                       # …pero sigue sin ser de fiar
+
+
+def test_por_defecto_no_se_borra_ninguna_clase(isolated_dirs):
+    assert mod.Settings().get("session_retention_days") == 0
+
+
 # ── Cifrado DPAPI de claves API ──────────────────────────────────────────────
 
 def test_claves_api_se_cifran_en_disco(isolated_dirs):

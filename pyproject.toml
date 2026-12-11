@@ -1,6 +1,6 @@
 [project]
 name = "class-assistant"
-version = "1.0.0"  # debe coincidir con class_assistant/_version.py (build_all.ps1 lo verifica)
+version = "1.1.0"  # debe coincidir con class_assistant/_version.py (build_all.ps1 lo verifica)
 description = "Asistente de clases: transcripción local en vivo (faster-whisper) + respuestas LLM en un overlay PyQt5 para Windows."
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
@@ -28,6 +28,8 @@ dependencies = [
     # ── Material del curso: extracción de documentos y retrieval ─────────────
     "pypdf>=4.0",           # extraer texto de PDF
     "python-docx>=1.1",     # extraer texto de Word (.docx)
+    "openpyxl>=3.1",        # extraer hojas de Excel (.xlsx); .pptx se lee como zip + XML
+    "defusedxml>=0.7",      # XML seguro para .pptx (openpyxl también lo usa si está)
     "rank-bm25>=0.2.2",     # búsqueda local BM25 del material (puro Python, sin peso)
     "winsdk>=1.0.0b10",     # OCR nativo de Windows (Windows.Media.Ocr) para diapositivas
     # ── Actualizaciones ──────────────────────────────────────────────────────

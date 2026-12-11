@@ -292,6 +292,32 @@ def transcript_text(path) -> str:
     return "\n".join(lines)
 
 
+def latest_without_summary(max_age_days, min_lines, base_dir=None, now=None):
+    """La clase más reciente con contenido, si aún NO tiene resumen (para ofrecerlo al
+    día siguiente). Devuelve su entrada de `list_sessions` o None.
+
+    Las sesiones casi vacías (pruebas de micro, arranques en falso) se saltan: no deben
+    tapar a la clase real que quedó sin resumir. Solo se mira la última con contenido —
+    si esa ya tiene resumen no se ofrece nada, aunque haya otras más viejas sin él."""
+    now = now or datetime.now()
+    for s in list_sessions(base_dir):
+        try:
+            started = datetime.fromisoformat(s["started"])
+        except (TypeError, ValueError):
+            continue
+        if (now - started).days > max_age_days:
+            return None   # vienen de más nueva a más vieja: el resto es aún más antiguo
+        lines, has_summary = 0, False
+        for ev in _iter_events(s["path"]):
+            if ev.get("type") == "transcript":
+                lines += 1
+            elif ev.get("type") == "summary":
+                has_summary = True
+        if lines >= min_lines:
+            return None if has_summary else s
+    return None
+
+
 def export_markdown(path, out_path):
     """Vuelca la sesión a un .md legible (transcripción + preguntas + resumen), con
     frontmatter de Obsidian derivado de la meta (curso/tema/fecha + tags jerárquicos)."""
@@ -405,6 +431,16 @@ def purge_old_sessions(retention_days, base_dir=None) -> int:
     if removed:
         _log.warning("Retención: %d clase(s) con más de %d días borradas.", removed, days)
     return removed
+
+
+def purge_per_settings(settings, base_dir=None) -> int:
+    """Purga de arranque: aplica la retención que el USUARIO configuró. Si los ajustes
+    no salieron de su archivo (se cargó un respaldo viejo o los valores por defecto) no
+    se borra nada: el 2026-10-13 unos ajustes reiniciados por error traían la retención
+    por defecto de entonces (90 días) y la app borró 30 clases al arrancar."""
+    if not getattr(settings, "loaded_from_file", False):
+        return 0
+    return purge_old_sessions(settings.get("session_retention_days", 0), base_dir)
 
 
 def delete_all_sessions(base_dir=None) -> int:

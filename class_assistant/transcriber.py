@@ -4,16 +4,19 @@ transcriber.py — Transcripción intercambiable: local (faster-whisper) o nube 
 Interfaz mínima común: `transcribe(audio_float32_16k_mono) -> str`. El resto de la app
 no sabe qué backend hay detrás. `make_transcriber(settings)` elige según `stt_backend`:
 
-  · local → LocalWhisperTranscriber (CTranslate2, CPU/GPU). Gratis, privado, pero en CPU
-            puede no alcanzar el tiempo real con voz continua.
+  · local → LocalWhisperTranscriber (CTranslate2, CPU/GPU). Gratis y privado. Con
+            una GPU NVIDIA y sus librerías de CUDA usa el modelo grande-turbo; sin
+            ella, `small` en CPU (puede no alcanzar el tiempo real con voz continua).
   · cloud → CloudTranscriber, endpoint compatible con OpenAI (/audio/transcriptions):
             rápido y preciso sin GPU; el audio del enunciado viaja al proveedor.
 """
 
+import importlib.util
 import inspect
 import io
 import json
 import logging
+import os
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -39,18 +42,64 @@ class TranscriberError(Exception):
     pass
 
 
-def _cuda_available() -> bool:
+# Modelo según el dispositivo cuando el ajuste es "auto". En GPU el grande-turbo es a
+# la vez más preciso y más rápido que `small` en CPU; en CPU tarda ~2,4x más que
+# `small` (medido: 8,1 s frente a 3,4 s por 17 s de audio) y la clase en vivo no
+# puede esperar eso.
+AUTO_MODEL = "auto"
+_GPU_MODEL = "large-v3-turbo"
+_CPU_MODEL = "small"
+
+_nvidia_dirs_added = False
+
+
+def _add_nvidia_dll_dirs():
+    """Hace visibles las DLL de CUDA instaladas por pip (nvidia-cublas-cu12,
+    nvidia-cudnn-cu12): viven en site-packages/nvidia/*/bin, fuera de la ruta de
+    búsqueda de Windows, y ctranslate2 las carga por nombre al transcribir."""
+    global _nvidia_dirs_added
+    if _nvidia_dirs_added:
+        return
+    _nvidia_dirs_added = True
     try:
-        import torch
-        return bool(torch.cuda.is_available())
+        spec = importlib.util.find_spec("nvidia")
+    except (ImportError, ValueError):
+        spec = None
+    for base in (spec.submodule_search_locations if spec else None) or []:
+        for sub in sorted(os.listdir(base)):
+            bin_dir = os.path.join(base, sub, "bin")
+            if os.path.isdir(bin_dir):
+                os.environ["PATH"] = bin_dir + os.pathsep + os.environ.get("PATH", "")
+                try:
+                    os.add_dll_directory(bin_dir)
+                except OSError:
+                    pass
+
+
+def _cuda_available() -> bool:
+    """¿Hay una GPU que CTranslate2 pueda usar? Se le pregunta a ctranslate2, que es
+    quien transcribe — antes se le preguntaba a torch, y con el torch solo-CPU del
+    proyecto la respuesta era siempre "no" aunque hubiera una NVIDIA libre."""
+    try:
+        import ctranslate2
+        return ctranslate2.get_cuda_device_count() > 0
     except Exception:
         return False
 
 
+def _probe(model):
+    """Transcribe medio segundo de silencio. Cargar el modelo NO prueba que la GPU
+    sirva: las librerías de CUDA se cargan al transcribir, y si faltan cada enunciado
+    fallaría (antes: transcripción vacía en silencio toda la clase)."""
+    segments, _info = model.transcribe(np.zeros(8000, dtype=np.float32), language="es",
+                                       beam_size=1, vad_filter=False)
+    list(segments)
+
+
 # ── Local (faster-whisper) ──────────────────────────────────────────────────────
 class LocalWhisperTranscriber:
-    def __init__(self, model_size="small", device="auto", compute_type=None, language="es",
-                 vocab=""):
+    def __init__(self, model_size=AUTO_MODEL, device="auto", compute_type=None,
+                 language="es", vocab=""):
         if not FASTER_WHISPER_AVAILABLE:
             raise TranscriberError("faster-whisper no está instalado.")
         self._language = language
@@ -58,8 +107,10 @@ class LocalWhisperTranscriber:
         # reconocimiento sin reinyectar el texto en la salida. initial_prompt hacía que
         # el TEMA se "dijera" en los silencios (el decoder regurgita el prompt).
         self._vocab = (vocab or "").strip() or None
-        self._device, self._compute_type, self._model = self._load(
-            model_size, device, compute_type)
+        # Aviso para la UI si se quería GPU y se acabó en CPU ("" = todo como se pidió).
+        self.fallback_notice = ""
+        self._device, self._compute_type, self._model_name, self._model = self._load(
+            (model_size or AUTO_MODEL).strip(), device, compute_type)
         try:
             self._supports_hotwords = (
                 "hotwords" in inspect.signature(self._model.transcribe).parameters)
@@ -70,28 +121,45 @@ class LocalWhisperTranscriber:
         # subimos la precisión. Mantener al día la transcripción importa más que el beam.
         self._beam = 5 if self._device == "cuda" else 1
         _log.info("STT local: %s en %s (%s), beam=%d, hotwords=%s",
-                  model_size, self._device, self._compute_type, self._beam,
+                  self._model_name, self._device, self._compute_type, self._beam,
                   self._supports_hotwords)
 
     def _load(self, model_size, device, compute_type):
-        want_cuda = (device == "cuda") or (device == "auto" and _cuda_available())
+        """Carga el modelo en GPU si se puede y, si no, en CPU. Devuelve (dispositivo,
+        compute_type, nombre del modelo, modelo). Con el modelo en "auto", cada
+        dispositivo lleva el suyo: caer a CPU nunca deja el modelo grande en CPU."""
+        auto = model_size == AUTO_MODEL
         attempts = []
-        if want_cuda:
-            attempts.append(("cuda", compute_type or "int8_float16"))
-        attempts.append(("cpu", compute_type or "int8"))   # fallback siempre disponible
+        if device != "cpu":
+            _add_nvidia_dll_dirs()
+            if device == "cuda" or _cuda_available():
+                attempts.append(("cuda", compute_type or "int8_float16",
+                                 _GPU_MODEL if auto else model_size))
+        # CPU: siempre disponible como último intento.
+        attempts.append(("cpu", compute_type or "int8", _CPU_MODEL if auto else model_size))
         last_err = None
-        for dev, ct in attempts:
+        for dev, ct, name in attempts:
             try:
-                model = WhisperModel(model_size, device=dev, compute_type=ct)
-                return dev, ct, model
+                model = WhisperModel(name, device=dev, compute_type=ct)
+                if dev == "cuda":
+                    _probe(model)
+                if dev == "cpu" and len(attempts) > 1:
+                    self.fallback_notice = (
+                        "No se pudo usar la tarjeta gráfica para transcribir; sigo con "
+                        f"el procesador (modelo {name}). Detalle: {last_err}")
+                return dev, ct, name, model
             except Exception as e:
                 last_err = e
-                _log.warning("No se pudo cargar Whisper en %s/%s: %s", dev, ct, e)
+                _log.warning("No se pudo usar Whisper %s en %s/%s: %s", name, dev, ct, e)
         raise TranscriberError(f"No se pudo cargar el modelo Whisper: {last_err}")
 
     @property
     def device(self) -> str:
         return self._device
+
+    @property
+    def model_name(self) -> str:
+        return self._model_name
 
     def transcribe(self, audio: np.ndarray) -> str:
         if audio is None or len(audio) == 0:
@@ -327,6 +395,6 @@ def make_transcriber(settings, vocab=""):
             language=language, prompt=vocab,
             temperature=settings.get("stt_cloud_temperature", 0.0))
     return LocalWhisperTranscriber(
-        model_size=settings.get("stt_model", "small"),
+        model_size=settings.get("stt_model", AUTO_MODEL),
         device=settings.get("stt_device", "auto"),
         language=language, vocab=vocab)

@@ -4,11 +4,12 @@ import logging
 import os
 from datetime import datetime
 
-from PyQt5.QtCore import QSize, Qt, QTimer
+from PyQt5.QtCore import QObject, QSize, Qt, QThread, QTimer, pyqtSignal
 from PyQt5.QtGui import QColor, QPainter, QPainterPath
 from PyQt5.QtWidgets import (
     QApplication,
-    QCompleter,
+    QCheckBox,
+    QComboBox,
     QDialog,
     QFileDialog,
     QFrame,
@@ -32,6 +33,7 @@ from class_assistant.ui.theme import (
     _CHAT_STYLE,
     _SCROLLBAR,
     _SETTINGS_STYLE,
+    spin_arrow_style,
 )
 from class_assistant.ui.widgets import (
     FlowLayout,
@@ -43,8 +45,38 @@ from class_assistant.ui.widgets import (
 _log = logging.getLogger(__name__)
 
 # Iconos por extensión para la lista de documentos del curso.
-_FILE_ICONS = {".pdf": "fa5s.file-pdf", ".docx": "fa5s.file-word",
+_FILE_ICONS = {".pdf": "fa5s.file-pdf", ".docx": "fa5s.file-word", ".doc": "fa5s.file-word",
+               ".pptx": "fa5s.file-powerpoint", ".ppt": "fa5s.file-powerpoint",
+               ".xlsx": "fa5s.file-excel", ".xlsm": "fa5s.file-excel",
+               ".xls": "fa5s.file-excel", ".csv": "fa5s.file-csv",
                ".txt": "fa5s.file-alt", ".md": "fa5s.file-alt"}
+_DOC_FILTER = ("Documentos (*.pdf *.docx *.doc *.pptx *.ppt *.xlsx *.xlsm *.xls *.csv "
+               "*.txt *.md *.png *.jpg *.jpeg);;Todos (*.*)")
+
+
+class _AddDocsWorker(QObject):
+    """Adjunta documentos fuera del hilo de la GUI: convertir un .ppt con Office o
+    leer por OCR un PDF escaneado de 60 páginas tarda, y la ventana no debe
+    congelarse. Solo emite; el diálogo actualiza sus widgets en sus slots."""
+    progress = pyqtSignal(str)
+    finished = pyqtSignal(list)   # ["archivo: motivo", …] de los que NO se pudieron añadir
+
+    def __init__(self, course, paths):
+        super().__init__()
+        self._course = course
+        self._paths = paths
+
+    def run(self):
+        failed = []
+        for path in self._paths:
+            name = os.path.basename(path)
+            self.progress.emit(f"Leyendo {name}…")
+            try:
+                self._course.add_document(
+                    path, progress=lambda msg, n=name: self.progress.emit(f"{n}: {msg}"))
+            except Exception as e:  # noqa: BLE001
+                failed.append(f"{name}: {e}")
+        self.finished.emit(failed)
 
 
 class _DarkDialog(QDialog):
@@ -52,7 +84,7 @@ class _DarkDialog(QDialog):
         super().__init__(parent)
         self.setWindowFlags(Qt.Dialog | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
         self.setAttribute(Qt.WA_TranslucentBackground, True)
-        self.setStyleSheet(_SETTINGS_STYLE)
+        self.setStyleSheet(_SETTINGS_STYLE + spin_arrow_style())
         self._drag = None
 
     def paintEvent(self, event):
@@ -99,9 +131,13 @@ class _DarkDialog(QDialog):
         # widget de ancho mínimo grande —p.ej. un nombre de archivo largo— desplace todo
         # hacia la derecha y se salga del borde).
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        content.setStyleSheet("background: transparent;")
+        # Con selector: una hoja de estilo SIN selector se hereda a todos los hijos, y
+        # dejaba sin fondo a los botones de dentro (parecían texto suelto).
+        content.setObjectName("scrollContent")
+        content.setStyleSheet("#scrollContent { background: transparent; }")
         scroll.setWidget(content)
-        scroll.viewport().setStyleSheet("background: transparent;")
+        scroll.viewport().setObjectName("scrollViewport")
+        scroll.viewport().setStyleSheet("#scrollViewport { background: transparent; }")
         return scroll
 
     def mousePressEvent(self, e):
@@ -129,6 +165,7 @@ class CourseDialog(_DarkDialog):
         # (lo provee el controlador). None = autogeneración no disponible.
         self._term_generator = term_generator
         self._closed = False   # una generación tardía no debe tocar un diálogo ya cerrado
+        self._adding = None    # (hilo, worker) mientras se adjuntan documentos
         self._terms = [t.strip() for t in (settings.get("course_terms", "") or "").split(",")
                        if t.strip()]
         self.setMinimumWidth(430)
@@ -145,19 +182,27 @@ class CourseDialog(_DarkDialog):
         v.setSpacing(8)
 
         v.addWidget(self._cap("Curso · agrupa las clases en una carpeta (y en Obsidian)"))
-        self._course_input = QLineEdit(settings.get("course_folder", "") or "")
-        self._course_input.setPlaceholderText("Ej. Redes de Computadoras")
-        # Autocompletar con los cursos ya existentes (evita variantes por tildes/mayúsculas).
-        courses = sorted({s["course"] for s in session_store.list_sessions() if s["course"]})
-        if courses:
-            comp = QCompleter(courses, self._course_input)
-            comp.setCaseSensitivity(Qt.CaseInsensitive)
-            self._course_input.setCompleter(comp)
+        # Desplegable con las carpetas de curso que ya existen (elegir una evita crear
+        # variantes por una tilde o una mayúscula) y editable para escribir una nueva.
+        self._course_input = QComboBox()
+        self._course_input.setEditable(True)
+        self._course_input.setInsertPolicy(QComboBox.NoInsert)
+        self._course_input.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self._course_input.setMinimumContentsLength(10)
+        self._course_input.addItems(
+            sorted({s["course"] for s in session_store.list_sessions() if s["course"]},
+                   key=str.casefold))
+        self._course_input.setCurrentText(settings.get("course_folder", "") or "")
+        self._course_input.lineEdit().setPlaceholderText(
+            "Elige un curso o escribe uno nuevo")
+        self._course_input.lineEdit().setClearButtonEnabled(True)   # ✕ para vaciarlo
+        self._course_input.completer().setCaseSensitivity(Qt.CaseInsensitive)
         v.addWidget(self._course_input)
 
         v.addWidget(self._cap("Tema de la clase · mejora transcripción y respuestas"))
         self._topic = QLineEdit(settings.get("course_topic", "") or "")
         self._topic.setPlaceholderText("Ej. Subnetting y VLSM")
+        self._topic.setClearButtonEnabled(True)   # ✕: cambiar de tema sin seleccionarlo
         v.addWidget(self._topic)
 
         thead = QHBoxLayout()
@@ -194,8 +239,10 @@ class CourseDialog(_DarkDialog):
         self._term_input.returnPressed.connect(self._add_term)
         addrow.addWidget(self._term_input, 1)
         addbtn = QPushButton()
-        addbtn.setIcon(icon("fa5s.plus"))
+        addbtn.setIcon(icon("fa5s.plus", "#e6e6e6"))
+        addbtn.setIconSize(QSize(12, 12))
         addbtn.setFixedWidth(40)
+        addbtn.setToolTip("Añadir el término")
         addbtn.setFocusPolicy(Qt.NoFocus)
         addbtn.clicked.connect(self._add_term)
         addrow.addWidget(addbtn)
@@ -228,11 +275,26 @@ class CourseDialog(_DarkDialog):
         self._docs_v.setContentsMargins(0, 0, 0, 0)
         self._docs_v.setSpacing(6)
         v.addWidget(self._docs_box)
-        addfile = QPushButton("  Agregar archivo (PDF, Word, TXT)")
-        addfile.setIcon(icon("fa5s.upload"))
-        addfile.setFocusPolicy(Qt.NoFocus)
-        addfile.clicked.connect(self._add_documents)
-        v.addWidget(addfile)
+        self._add_btn = QPushButton("  Agregar archivo (PDF, Word, PowerPoint, Excel, texto)")
+        self._add_btn.setIcon(icon("fa5s.upload", "#e6e6e6"))
+        self._add_btn.setIconSize(QSize(13, 13))
+        self._add_btn.setFocusPolicy(Qt.NoFocus)
+        self._add_btn.clicked.connect(self._add_documents)
+        v.addWidget(self._add_btn)
+        self._docs_status = QLabel("")
+        self._docs_status.setObjectName("cap")
+        self._docs_status.setWordWrap(True)
+        self._docs_status.setStyleSheet("color: #ff8a80;")
+        self._docs_status.setVisible(False)
+        v.addWidget(self._docs_status)
+        self._docs_priority = QCheckBox("Priorizar estos documentos al responder")
+        self._docs_priority.setStyleSheet("QCheckBox { color: #cdd6e0; font-size: 12px; }")
+        self._docs_priority.setFocusPolicy(Qt.NoFocus)
+        self._docs_priority.setChecked(bool(settings.get("docs_priority", True)))
+        v.addWidget(self._docs_priority)
+        v.addWidget(self._cap(
+            "Activado: responde primero con lo que dicen tus documentos, cita la fuente "
+            "y avisa cuando algo no está en ellos. Desactivado: son un apoyo más."))
         self._rebuild_docs()
 
         v.addWidget(self._cap("…o pega texto:"))
@@ -251,6 +313,7 @@ class CourseDialog(_DarkDialog):
         cancel = QPushButton("Cancelar")
         cancel.setFocusPolicy(Qt.NoFocus)
         cancel.clicked.connect(self.reject)
+        self._cancel_btn = cancel
         row.addWidget(cancel)
         self._save_btn = QPushButton("Guardar")
         self._save_btn.setObjectName("save")
@@ -349,6 +412,10 @@ class CourseDialog(_DarkDialog):
             self._gen_btn.setIcon(icon("fa5s.magic", "#ffffff"))
 
     def done(self, result):
+        # Mientras se adjuntan documentos el diálogo no se cierra (ni con Esc): el hilo
+        # sigue escribiendo en el material y sus avisos necesitan estos widgets.
+        if self._adding is not None:
+            return
         # accept() y reject() pasan por aquí: marcar cerrado para que una generación
         # tardía (callback del worker) no opere sobre un diálogo ya cerrado.
         self._closed = True
@@ -373,6 +440,15 @@ class CourseDialog(_DarkDialog):
         lbl = _ElideLabel(name)
         lbl.setStyleSheet("color: #e6e6e6; background: transparent; font-size: 13px;")
         h.addWidget(lbl, 1)
+        # Cuánto texto se extrajo: delata un PDF escaneado (casi nada) o un documento
+        # que una versión anterior guardó recortado.
+        chars = self._course.doc_sizes().get(name, 0) if self._course else 0
+        cut = bool(self._course) and name in self._course.legacy_truncated_docs()
+        size = QLabel("recortado · vuelve a adjuntarlo" if cut
+                      else f"{max(1, round(chars / 1000))} mil caracteres")
+        size.setStyleSheet(f"color: {'#ffcc80' if cut else '#8a93a0'};"
+                           " background: transparent; font-size: 11px;")
+        h.addWidget(size)
         rm = QPushButton()
         rm.setIcon(icon("fa5s.trash", "#9aa3b0"))
         rm.setIconSize(QSize(13, 13))
@@ -403,22 +479,49 @@ class CourseDialog(_DarkDialog):
             self._rebuild_docs()
 
     def _add_documents(self):
-        if self._course is None:
+        if self._course is None or self._adding is not None:
             return
         paths, _ = QFileDialog.getOpenFileNames(
-            self, "Elegir documentos del curso", "",
-            "Documentos (*.pdf *.docx *.txt *.md);;Todos (*.*)")
-        for p in paths:
-            try:
-                self._course.add_document(p)
-            except Exception:  # noqa: BLE001
-                pass
+            self, "Elegir documentos del curso", "", _DOC_FILTER)
+        if not paths:
+            return
+        worker = _AddDocsWorker(self._course, paths)
+        thread = QThread(self)
+        worker.moveToThread(thread)
+        thread.started.connect(worker.run)
+        worker.progress.connect(self._on_docs_progress)
+        worker.finished.connect(self._on_docs_added)
+        self._adding = (thread, worker)
+        self._set_adding(True)
+        thread.start()
+
+    def _set_adding(self, on):
+        for btn in (self._add_btn, self._save_btn, self._cancel_btn):
+            btn.setEnabled(not on)
+
+    def _on_docs_progress(self, text):
+        self._docs_status.setStyleSheet("color: #9aa3b0;")
+        self._docs_status.setText(text)
+        self._docs_status.setVisible(True)
+
+    def _on_docs_added(self, failed):
+        thread, _worker = self._adding
+        thread.quit()
+        thread.wait()
+        self._adding = None
+        self._set_adding(False)
         self._rebuild_docs()
+        # Un documento que no se pudo leer NO debe desaparecer en silencio: el usuario
+        # creería que el asistente lo tiene.
+        self._docs_status.setStyleSheet("color: #ff8a80;")
+        self._docs_status.setText("No se pudo añadir — " + " · ".join(failed) if failed else "")
+        self._docs_status.setVisible(bool(failed))
 
     def _on_save(self):
-        self._settings.set("course_folder", self._course_input.text().strip())
+        self._settings.set("course_folder", self._course_input.currentText().strip())
         self._settings.set("course_topic", self._topic.text().strip())
         self._settings.set("course_terms", ", ".join(self._terms))
+        self._settings.set("docs_priority", self._docs_priority.isChecked())
         if self._course is not None:
             self._course.set_pasted_text(self._paste.toPlainText())
         self.accept()
@@ -427,12 +530,15 @@ class CourseDialog(_DarkDialog):
 # ── Icono flotante (estado plegado) ─────────────────────────────────────────────
 
 class SessionsDialog(_DarkDialog):
-    """Explorador de sesiones guardadas: listar, previsualizar, exportar a .md y borrar.
-    Es autónomo: lee los archivos de sessions/ directamente (no necesita el controlador)."""
+    """Explorador de sesiones guardadas: listar, previsualizar, exportar a .md, borrar
+    y pedir el resumen de cualquiera de ellas. Lee los archivos de sessions/
+    directamente; el resumen lo genera el controlador (ver `summary_requested`)."""
+
+    summary_requested = pyqtSignal(str)   # ruta de la sesión a resumir
 
     def __init__(self, parent):
         super().__init__(parent)
-        self.setMinimumSize(560, 440)
+        self.setMinimumSize(640, 440)
         self._sessions = []
         self._current = None          # ruta de la sesión seleccionada
         self._confirm_delete = False
@@ -448,7 +554,7 @@ class SessionsDialog(_DarkDialog):
         bl.setSpacing(10)
 
         self._list = QListWidget()
-        self._list.setFixedWidth(210)
+        self._list.setFixedWidth(250)
         self._list.setStyleSheet(
             "QListWidget { background: #11141c; color: #e6e6e6; border: 1px solid #2a2e3a;"
             " border-radius: 8px; padding: 4px; font-size: 12px; outline: none; }"
@@ -471,11 +577,22 @@ class SessionsDialog(_DarkDialog):
         actions.setSpacing(8)
         self._export_btn = QPushButton("  Exportar .md")
         self._export_btn.setIcon(icon("fa5s.file-export", "#e6e6e6"))
+        self._export_btn.setIconSize(QSize(13, 13))
         self._export_btn.setFocusPolicy(Qt.NoFocus)
         self._export_btn.clicked.connect(self._on_export)
         actions.addWidget(self._export_btn)
+        self._summary_btn = QPushButton("  Generar resumen")
+        self._summary_btn.setIcon(icon("fa5s.file-alt", "#e6e6e6"))
+        self._summary_btn.setIconSize(QSize(13, 13))
+        self._summary_btn.setFocusPolicy(Qt.NoFocus)
+        self._summary_btn.setToolTip(
+            "Crea el repaso de esta clase (aunque la hayas dado otro día). Si ya "
+            "tenía resumen, genera uno nuevo.")
+        self._summary_btn.clicked.connect(self._on_summary)
+        actions.addWidget(self._summary_btn)
         self._delete_btn = QPushButton("  Borrar")
         self._delete_btn.setIcon(icon("fa5s.trash", "#ff8a80"))
+        self._delete_btn.setIconSize(QSize(13, 13))
         self._delete_btn.setFocusPolicy(Qt.NoFocus)
         self._delete_btn.clicked.connect(self._on_delete)
         actions.addWidget(self._delete_btn)
@@ -484,7 +601,7 @@ class SessionsDialog(_DarkDialog):
         bl.addLayout(right, 1)
 
         root.addWidget(body, 1)
-        self.resize(600, 470)
+        self.resize(720, 480)
         self._reload()
 
     def _reload(self):
@@ -560,6 +677,14 @@ class SessionsDialog(_DarkDialog):
             session_store.export_markdown(self._current, path)
         except Exception as e:  # noqa: BLE001
             self._preview.append(f"\n[Error al exportar: {e}]")
+
+    def _on_summary(self):
+        if not self._current:
+            return
+        # El resumen tarda: se cierra el explorador para que se vea el progreso en el
+        # chat, donde también se abrirá el repaso cuando esté listo.
+        self.summary_requested.emit(self._current)
+        self.accept()
 
     def _on_delete(self):
         if not self._current:

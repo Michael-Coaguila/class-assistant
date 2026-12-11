@@ -3,7 +3,14 @@
 import logging
 
 from PyQt5.QtCore import QPoint, QRect, QSize, Qt, pyqtSignal
-from PyQt5.QtGui import QBrush, QColor, QLinearGradient, QPainter, QPainterPath
+from PyQt5.QtGui import (
+    QBrush,
+    QColor,
+    QLinearGradient,
+    QPainter,
+    QPainterPath,
+    QTextDocument,
+)
 from PyQt5.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -46,8 +53,36 @@ class _WrapLabel(QLabel):
 
     def __init__(self, text=""):
         super().__init__(text)
+        self._ideal_width = None   # ancho del texto sin partir (caché; depende del texto)
         self.setWordWrap(True)
         self.setAlignment(Qt.AlignLeft | Qt.AlignTop)
+
+    def sizeHint(self):
+        # El ancho preferido de un QLabel con ajuste de línea es un ancho "agradable"
+        # (unas 380 px para un párrafo), no el que el texto pide. En una burbuja eso la
+        # dejaba estrecha y alta aunque hubiera sitio. Aquí se pide el ancho del texto
+        # SIN partir: una respuesta corta da una burbuja pequeña y una larga crece hasta
+        # el tope que le ponga su contenedor.
+        hint = super().sizeHint()
+        return QSize(max(hint.width(), self._unwrapped_width()), hint.height())
+
+    def _unwrapped_width(self) -> int:
+        if self._ideal_width is None:
+            self.ensurePolished()   # la fuente viene de la hoja de estilo
+            doc = QTextDocument()
+            doc.setDefaultFont(self.font())
+            doc.setDocumentMargin(0)
+            text = self.text()
+            rich = (self.textFormat() == Qt.RichText
+                    or (self.textFormat() == Qt.AutoText and Qt.mightBeRichText(text)))
+            if rich:
+                doc.setHtml(text)
+            else:
+                doc.setPlainText(text)
+            margins = self.contentsMargins()
+            self._ideal_width = (int(doc.idealWidth()) + margins.left() + margins.right()
+                                 + 2 * self.margin() + 2)
+        return self._ideal_width
 
     def minimumSizeHint(self):
         # No dejar que el token más largo sin espacios (una URL, ruta o identificador)
@@ -59,10 +94,15 @@ class _WrapLabel(QLabel):
 
     def _sync_height(self):
         w = self.width()
-        if w > 0:
-            h = self.heightForWidth(w)
-            if h > 0 and h != self.minimumHeight():
-                self.setMinimumHeight(h)
+        if w <= 0:
+            return
+        # QLabel.heightForWidth() nunca devuelve menos que el mínimo vigente, así que
+        # hay que soltarlo antes de medir: si no, la altura solo sabe CRECER y al
+        # ensanchar la ventana (menos líneas) la caja se queda alta, con un hueco debajo.
+        current = self.minimumHeight()
+        super().setMinimumHeight(0)
+        h = self.heightForWidth(w)
+        super().setMinimumHeight(h if h > 0 else current)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -70,7 +110,13 @@ class _WrapLabel(QLabel):
 
     def setText(self, text):
         super().setText(text)
+        self._ideal_width = None
+        self.updateGeometry()
         self._sync_height()  # el streaming cambia el texto sin redimensionar
+
+    def setTextFormat(self, fmt):
+        super().setTextFormat(fmt)
+        self._ideal_width = None
 
 
 class _ElideLabel(QLabel):

@@ -57,6 +57,13 @@ class SettingsDialog(_DarkDialog):
         v.addWidget(self._cap("Mi micrófono (entrada)"))
         self._mic = self._combo(inputs, settings.get("mic_device_index"))
         v.addWidget(self._mic)
+        self._mic_echo = QCheckBox("Filtrar la voz del profesor que capte mi micrófono")
+        self._mic_echo.setChecked(bool(settings.get("mic_echo_suppression", True)))
+        v.addWidget(self._mic_echo)
+        v.addWidget(self._cap(
+            "Con altavoces, tu micrófono también oye la clase y lo transcribiría como si "
+            "lo dijeras tú. Activado, se descarta lo que coincida con lo que acaba de "
+            "decir el profesor. Con auriculares no hace falta."))
 
         # ── Transcripción (STT) ──
         v.addWidget(self._section("📝  Transcripción (voz → texto)"))
@@ -70,15 +77,18 @@ class SettingsDialog(_DarkDialog):
         # --- Local: modelo + dispositivo (solo en modo local) ---
         self._stt_local_model = QComboBox()
         self._fit_combo(self._stt_local_model)
-        for label, val in (("tiny — el más rápido, menos preciso", "tiny"),
+        for label, val in (("Automático — turbo con GPU, small sin ella", "auto"),
+                           ("tiny — el más rápido, menos preciso", "tiny"),
                            ("base", "base"),
                            ("small — equilibrio (recomendado en CPU)", "small"),
                            ("medium — más preciso, más lento", "medium"),
+                           ("large-v3-turbo — preciso y rápido (necesita GPU)",
+                            "large-v3-turbo"),
                            ("large-v3 — máxima precisión (necesita GPU)", "large-v3"),
                            ("distil-large-v3 — casi large, más rápido", "distil-large-v3")):
             self._stt_local_model.addItem(label, val)
         self._stt_local_model.setCurrentIndex(
-            max(0, self._stt_local_model.findData(settings.get("stt_model", "small"))))
+            max(0, self._stt_local_model.findData(settings.get("stt_model", "auto"))))
         self._stt_device = QComboBox()
         self._fit_combo(self._stt_device)
         for label, val in (("Automático (GPU si hay; si no, CPU)", "auto"),
@@ -185,13 +195,13 @@ class SettingsDialog(_DarkDialog):
         v.addWidget(self._cap("Modelo a fondo (preguntas difíciles)"))
         v.addWidget(self._llm_deep)
 
-        # ── Visión (diapositivas) ──
-        v.addWidget(self._section("🖼  Visión (explicar diapositivas)"))
+        # ── Visión (capturas de pantalla) ──
+        v.addWidget(self._section("🖼  Visión (capturas) · respaldo"))
         v.addWidget(self._cap(
-            "La API de DeepSeek NO acepta imágenes, así que las capturas usan un "
-            "proveedor aparte. Google Gemini tiene nivel gratuito: crea una clave en "
-            "aistudio.google.com y pégala aquí. Si te topas con el límite de peticiones, "
-            "gemini-2.5-flash-lite admite más al día gratis."))
+            "Las capturas las responde primero tu modelo rápido de arriba si ve imágenes "
+            "(DeepSeek-Flash sí). Este proveedor es el respaldo: se usa cuando el modelo "
+            "principal no admite imágenes o falla. Google Gemini tiene nivel gratuito "
+            "(crea la clave en aistudio.google.com)."))
         self._vis_provider = QComboBox()
         self._fit_combo(self._vis_provider)
         for label, val in (("Google Gemini (gratuito)", "gemini"),
@@ -216,17 +226,17 @@ class SettingsDialog(_DarkDialog):
         self._sessions_enabled = QCheckBox(
             "Guardar cada clase (transcripción y preguntas) en mi equipo")
         self._sessions_enabled.setChecked(bool(settings.get("sessions_enabled", True)))
-        self._sessions_enabled.setStyleSheet("QCheckBox { color: #cdd6e0; font-size: 12px; }")
         v.addWidget(self._sessions_enabled)
         self._retention = QSpinBox()
         self._retention.setRange(0, 3650)
         self._retention.setSuffix(" días")
         self._retention.setSpecialValueText("Conservar todo")
-        self._retention.setValue(int(settings.get("session_retention_days", 90) or 0))
+        self._retention.setValue(int(settings.get("session_retention_days", 0) or 0))
         v.addWidget(self._cap("Borrar automáticamente las clases guardadas con más de… "
                               "(en 0: conservar todo)"))
         v.addWidget(self._retention)
         wipe = QPushButton("Borrar todo el historial…")
+        wipe.setObjectName("danger")
         wipe.setFocusPolicy(Qt.NoFocus)
         wipe.clicked.connect(self._on_wipe_history)
         v.addWidget(wipe)
@@ -235,7 +245,6 @@ class SettingsDialog(_DarkDialog):
         v.addWidget(self._section("🔄  Actualizaciones"))
         self._update_check = QCheckBox("Buscar actualizaciones automáticamente")
         self._update_check.setChecked(bool(settings.get("update_check_enabled", True)))
-        self._update_check.setStyleSheet("QCheckBox { color: #cdd6e0; font-size: 12px; }")
         v.addWidget(self._update_check)
         v.addWidget(self._cap(
             "Al detectar una versión nueva se descarga en segundo plano y se aplica "
@@ -352,6 +361,7 @@ class SettingsDialog(_DarkDialog):
         s = self._settings
         s.set("audio_device_index", self._out.currentData())
         s.set("mic_device_index", self._mic.currentData())
+        s.set("mic_echo_suppression", self._mic_echo.isChecked())
         s.set("stt_backend", self._stt_mode.currentData())
         s.set("stt_model", self._stt_local_model.currentData())
         s.set("stt_device", self._stt_device.currentData())

@@ -5,6 +5,7 @@ Ninguno toca la red ni carga modelos reales: se mockean WhisperModel, soundfile 
 
 import io
 import json
+import os
 import urllib.error
 
 import pytest
@@ -210,3 +211,120 @@ def test_make_transcriber_deepgram_ignores_stale_openai_model(monkeypatch):
     s = {"stt_backend": "cloud", "stt_cloud_provider": "deepgram",
          "stt_cloud_api_key": "k", "stt_cloud_model": "nova-2"}
     assert transcriber.make_transcriber(s)._model == "nova-2"
+
+
+# ── GPU / CPU: qué modelo se carga y dónde ───────────────────────────────────────
+
+class _Loader:
+    """Sustituye a WhisperModel: registra cada carga y falla donde se le diga.
+    `fail_on` = dispositivos cuya carga lanza; `fail_probe` = la GPU carga, pero
+    transcribir falla (el caso real de las librerías de CUDA ausentes)."""
+
+    def __init__(self, fail_on=(), fail_probe=False):
+        self.loads = []
+        self._fail_on = fail_on
+        self._fail_probe = fail_probe
+
+    def __call__(self, name, device=None, compute_type=None):
+        self.loads.append((name, device))
+        if device in self._fail_on:
+            raise RuntimeError(f"no se pudo cargar en {device}")
+        loader = self
+
+        class _Model:
+            def transcribe(self, audio, language=None, beam_size=None, vad_filter=None,
+                           hotwords=None, **kwargs):
+                if device == "cuda" and loader._fail_probe:
+                    raise RuntimeError("Library cublas64_12.dll is not found")
+                return [_Seg("hola clase")], object()
+
+        return _Model()
+
+
+def _local(monkeypatch, loader, gpu, **kw):
+    monkeypatch.setattr(transcriber, "FASTER_WHISPER_AVAILABLE", True)
+    monkeypatch.setattr(transcriber, "WhisperModel", loader)
+    monkeypatch.setattr(transcriber, "_cuda_available", lambda: gpu)
+    monkeypatch.setattr(transcriber, "_add_nvidia_dll_dirs", lambda: None)
+    return transcriber.LocalWhisperTranscriber(**kw)
+
+
+def test_auto_con_gpu_usa_el_modelo_grande_turbo(monkeypatch):
+    loader = _Loader()
+    t = _local(monkeypatch, loader, gpu=True, model_size="auto", device="auto")
+    assert (t.model_name, t.device) == ("large-v3-turbo", "cuda")
+    assert loader.loads == [("large-v3-turbo", "cuda")]
+    assert t.fallback_notice == ""
+    assert t._beam == 5                              # en GPU el beam alto sí rinde
+
+
+def test_auto_sin_gpu_usa_small_en_cpu_sin_avisos(monkeypatch):
+    loader = _Loader()
+    t = _local(monkeypatch, loader, gpu=False, model_size="auto", device="auto")
+    assert (t.model_name, t.device) == ("small", "cpu")
+    assert loader.loads == [("small", "cpu")]        # ni se intenta la GPU
+    assert t.fallback_notice == ""                   # no había GPU que perder: sin aviso
+    assert t._beam == 1
+
+
+def test_gpu_que_carga_pero_no_transcribe_cae_a_cpu_y_avisa(monkeypatch, _audio):
+    # Antes: el modelo cargaba en GPU, cada enunciado fallaba y la transcripción salía
+    # vacía toda la clase sin ningún aviso.
+    loader = _Loader(fail_probe=True)
+    t = _local(monkeypatch, loader, gpu=True, model_size="auto", device="auto")
+    assert (t.model_name, t.device) == ("small", "cpu")   # y NO el turbo en CPU (lento)
+    assert loader.loads == [("large-v3-turbo", "cuda"), ("small", "cpu")]
+    assert "tarjeta gráfica" in t.fallback_notice and "cublas64_12" in t.fallback_notice
+    assert t.transcribe(_audio) == "hola clase"
+
+
+def test_modelo_explicito_se_respeta_al_caer_a_cpu(monkeypatch):
+    loader = _Loader(fail_on=("cuda",))
+    t = _local(monkeypatch, loader, gpu=True, model_size="medium", device="auto")
+    assert (t.model_name, t.device) == ("medium", "cpu")
+    assert t.fallback_notice != ""
+
+
+def test_device_cpu_no_toca_la_gpu(monkeypatch):
+    loader = _Loader()
+    t = _local(monkeypatch, loader, gpu=True, model_size="auto", device="cpu")
+    assert loader.loads == [("small", "cpu")]
+    assert t.fallback_notice == ""
+
+
+def test_device_cuda_se_intenta_aunque_no_se_detecte(monkeypatch):
+    loader = _Loader(fail_on=("cuda",))
+    t = _local(monkeypatch, loader, gpu=False, model_size="auto", device="cuda")
+    assert loader.loads == [("large-v3-turbo", "cuda"), ("small", "cpu")]
+    assert t.device == "cpu" and t.fallback_notice != ""
+
+
+def test_si_nada_carga_el_error_es_legible(monkeypatch):
+    with pytest.raises(transcriber.TranscriberError, match="No se pudo cargar"):
+        _local(monkeypatch, _Loader(fail_on=("cuda", "cpu")), gpu=True)
+
+
+def test_la_gpu_se_detecta_con_ctranslate2_no_con_torch(monkeypatch):
+    import ctranslate2
+    monkeypatch.setattr(ctranslate2, "get_cuda_device_count", lambda: 1)
+    assert transcriber._cuda_available() is True
+    monkeypatch.setattr(ctranslate2, "get_cuda_device_count", lambda: 0)
+    assert transcriber._cuda_available() is False
+
+
+def test_las_dll_de_nvidia_instaladas_por_pip_se_hacen_visibles(tmp_path, monkeypatch):
+    import types
+    for lib in ("cublas", "cudnn"):
+        (tmp_path / "nvidia" / lib / "bin").mkdir(parents=True)
+    (tmp_path / "nvidia" / "sin_bin").mkdir()
+    spec = types.SimpleNamespace(submodule_search_locations=[str(tmp_path / "nvidia")])
+    monkeypatch.setattr(transcriber.importlib.util, "find_spec", lambda name: spec)
+    monkeypatch.setattr(transcriber, "_nvidia_dirs_added", False)
+    added = []
+    monkeypatch.setattr(transcriber.os, "add_dll_directory", added.append, raising=False)
+    monkeypatch.setenv("PATH", "C:\\Windows")
+    transcriber._add_nvidia_dll_dirs()
+    assert [os.path.basename(os.path.dirname(d)) for d in added] == ["cublas", "cudnn"]
+    assert all(d in os.environ["PATH"] for d in added)
+    transcriber._add_nvidia_dll_dirs()               # idempotente: no se duplica
+    assert len(added) == 2

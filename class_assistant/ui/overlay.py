@@ -39,6 +39,7 @@ class AssistantOverlay(WindowFrameMixin, QWidget):
     catchup_requested = pyqtSignal()
     focus_toggled = pyqtSignal(bool)
     summary_requested = pyqtSignal()
+    session_summary_requested = pyqtSignal(str)   # resumen de UNA sesión guardada (ruta)
 
     def __init__(self, settings):
         super().__init__()
@@ -56,6 +57,7 @@ class AssistantOverlay(WindowFrameMixin, QWidget):
         self._deep_on = False           # "A fondo": usar el modelo profundo en la próxima pregunta
         self._summary_enabled = True    # habilita/deshabilita "Resumen de la clase" en el menú ⋯
         self._last_summary = None       # último repaso generado (reabrible desde el menú)
+        self._last_summary_meta = None  # meta de su sesión si no es la clase en curso
         self._summary_dlg = None        # ref viva del diálogo no modal
         self._init_window_frame()       # arrastre / redimensionado / plegado (ver panels/window_frame.py)
 
@@ -77,7 +79,22 @@ class AssistantOverlay(WindowFrameMixin, QWidget):
         pos = self._settings.get_window_pos()
         if pos:
             self.move(pos[0], pos[1])
+        self._ensure_on_screen()
         self.setWindowOpacity(self._settings.get_opacity())
+
+    def _ensure_on_screen(self):
+        """Rescata la ventana si su posición guardada quedó fuera de todo monitor
+        visible (p. ej. se desconectó la pantalla donde estaba, o cambió la
+        resolución): un overlay invisible parece app rota. La reubica centrada
+        en la pantalla primaria y persiste la nueva posición."""
+        geo = self.geometry()
+        if any(geo.intersects(screen.geometry())
+               for screen in QGuiApplication.screens()):
+            return
+        _log.warning("posición guardada %s fuera de pantalla; reubicando", geo)
+        center = QGuiApplication.primaryScreen().availableGeometry().center()
+        self.move(center.x() - self.width() // 2, center.y() - self.height() // 2)
+        self._settings.save_window_pos(self.x(), self.y())
 
     # ── Construcción de la UI (composición de paneles) ──────────────────────────
     def _build_ui(self):
@@ -242,6 +259,9 @@ class AssistantOverlay(WindowFrameMixin, QWidget):
             enabled=self._last_summary is not None)
         add("fa5s.folder-open", "Sesiones guardadas", self._open_sessions)
         add("fa5s.book", "Contexto de la clase", self._open_context)
+        docs_first = bool(self._settings.get("docs_priority", True))
+        add("fa5s.check-square" if docs_first else "fa5s.square",
+            "Priorizar mis documentos", self._toggle_docs_priority)
         menu.addSeparator()
         add("fa5s.align-left",
             "Ocultar transcripción" if self._transcript_visible else "Ver transcripción",
@@ -273,8 +293,27 @@ class AssistantOverlay(WindowFrameMixin, QWidget):
             self.settings_applied.emit()
             self._chat.refresh_context_card()
 
+    def _toggle_docs_priority(self):
+        """Interruptor «Priorizar mis documentos». El asistente lee el ajuste en cada
+        respuesta, así que basta con guardarlo: surte efecto en la siguiente."""
+        on = not bool(self._settings.get("docs_priority", True))
+        self._settings.set("docs_priority", on)
+        has_docs = self._course is not None and self._course.has_material()
+        if on and not has_docs:
+            msg = ("Priorizar documentos: activado, pero aún no hay material. Adjúntalo "
+                   "en «Contexto de la clase».")
+        elif on:
+            msg = ("Priorizar documentos: activado. Responderé primero con lo que dicen "
+                   "tus documentos, citando la fuente, y avisaré si algo no está en ellos.")
+        else:
+            msg = ("Priorizar documentos: desactivado. Tus documentos quedan como un "
+                   "apoyo más.")
+        self.show_toast(msg, "warn")
+
     def _open_sessions(self):
-        SessionsDialog(self).exec_()
+        dlg = SessionsDialog(self)
+        dlg.summary_requested.connect(self.session_summary_requested)
+        dlg.exec_()
 
     def _open_last_summary(self):
         if not self._last_summary:
@@ -287,11 +326,19 @@ class AssistantOverlay(WindowFrameMixin, QWidget):
                 self._summary_dlg.deleteLater()
             except RuntimeError:
                 pass   # ya destruida
-        topic = (self._settings.get("course_topic", "") or "").strip()
-        course = (self._settings.get("course_folder", "") or "").strip()
+        # Encabezado: el de la sesión resumida si es una clase guardada; si no, el
+        # curso/tema actuales (la clase que se acaba de dar).
+        meta = self._last_summary_meta
+        if meta:
+            topic = (meta.get("topic") or "").strip()
+            course = (meta.get("course") or "").strip()
+            started = (meta.get("started") or "").replace("T", " ")[:16]
+        else:
+            topic = (self._settings.get("course_topic", "") or "").strip()
+            course = (self._settings.get("course_folder", "") or "").strip()
+            started = datetime.now().strftime("%Y-%m-%d %H:%M")
         self._summary_dlg = SummaryDialog(
-            self, self._last_summary, topic=topic, course=course,
-            started=datetime.now().strftime("%Y-%m-%d %H:%M"))
+            self, self._last_summary, topic=topic, course=course, started=started)
         self._summary_dlg.show()
         self._summary_dlg.raise_()
         self._summary_dlg.activateWindow()
@@ -377,6 +424,9 @@ class AssistantOverlay(WindowFrameMixin, QWidget):
     def dismiss_slide_loading(self):
         self._chat.dismiss_slide_loading()
 
+    def slide_stream_append(self, chunk: str):
+        self._chat.slide_stream_append(chunk)
+
     def show_slide_explanation(self, text: str):
         self._chat.show_slide_explanation(text)
 
@@ -386,11 +436,17 @@ class AssistantOverlay(WindowFrameMixin, QWidget):
     def dismiss_summary_loading(self):
         self._chat.dismiss_summary_loading()
 
-    def show_summary_result(self, text: str):
+    def offer_summary(self, text: str):
+        """Tarjeta «¿genero el resumen?» con un texto propio (clase de ayer sin resumir)."""
+        self._chat.offer_summary(text)
+
+    def show_summary_result(self, text: str, meta=None):
         """El repaso llega: abre la ventana amplia y deja en el chat una tarjeta pequeña
-        para reabrirla (el documento completo NO cabe cómodo en una burbuja)."""
+        para reabrirla (el documento completo NO cabe cómodo en una burbuja). `meta` =
+        la de su sesión cuando el resumen es de una clase guardada."""
         self._chat.dismiss_summary_loading()
         self._last_summary = (text or "").strip()
+        self._last_summary_meta = meta
         if not self._last_summary:
             return
         self._chat.add_summary_ready_card()

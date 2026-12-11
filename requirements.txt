@@ -15,6 +15,13 @@ faster-whisper>=1.0     # transcripción local (CTranslate2, CUDA/CPU)
 # ── Material del curso: extracción de documentos (Fase 4) ───────────────────
 pypdf>=4.0          # extraer texto de PDF
 python-docx>=1.1    # extraer texto de Word (.docx)
+openpyxl>=3.1       # extraer hojas de Excel (.xlsx); .pptx se lee como zip + XML
+defusedxml>=0.7     # XML seguro para .pptx (openpyxl también lo usa si está)
+rank-bm25>=0.2.2    # búsqueda local BM25 del material
+winsdk>=1.0.0b10    # OCR nativo de Windows para diapositivas
+
+# ── Actualizaciones ─────────────────────────────────────────────────────────
+pynacl>=1.5         # verificación ed25519 del manifest de releases
 
 # ── LLM (opcional) ──────────────────────────────────────────────────────────
 # El cliente usa urllib y funciona sin SDK. Instalar solo si se quiere streaming
