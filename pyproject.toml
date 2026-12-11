@@ -1,6 +1,6 @@
 [project]
 name = "class-assistant"
-version = "1.0.0"  # debe coincidir con class_assistant/_version.py (build_all.ps1 lo verifica)
+version = "1.1.0"  # debe coincidir con class_assistant/_version.py (build_all.ps1 lo verifica)
 description = "Asistente de clases: transcripción local en vivo (faster-whisper) + respuestas LLM en un overlay PyQt5 para Windows."
 readme = "README.md"
 requires-python = ">=3.12,<3.13"

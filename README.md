@@ -9,7 +9,10 @@ lo permites), la **transcribe en vivo en español** y te ayuda como un asesor al
   modelo profundo en las preguntas difíciles.
 - **Proactivo** — cuando el profesor pregunta o introduce un concepto, sugiere una
   explicación breve (con anti-spam).
-- **Alimentable** — puedes cargarle material previo del curso (sílabo, apuntes).
+- **Alimentable** — le cargas el material del curso (PDF, Word, PowerPoint, Excel, CSV,
+  imágenes) y, con **Priorizar mis documentos**, responde primero con él citando
+  documento, página, diapositiva u hoja.
+- **Ve lo que ves** — lee las diapositivas de la pantalla (OCR) y explica capturas.
 - **Guarda la clase** — cada sesión (transcripción + preguntas) se guarda sola; puedes
   generar un **📄 resumen** para estudiar y explorar/exportar clases pasadas a Markdown.
 
@@ -34,13 +37,41 @@ Construcción por fases (ver `..\..\..\.claude\plans\lo-que-se-quiere-toasty-bon
   explorador de sesiones con exportación a Markdown. ✅
 - **Fase 5 — STT en la nube:** transcripción por API compatible con OpenAI (opcional). ✅
 
-Pendiente/ideas: contexto por recuperación (RAG) del material largo, clasificador
-proactivo con LLM, lectura de diapositivas en pantalla (OCR), reintentos de red.
+Después del primer release (v1.0.0), una ronda de mejora en cuatro fases:
+
+- **Mejora 1 — Seguridad:** actualizador endurecido, claves API con DPAPI sin
+  alternativas en claro y aviso de privacidad al usar un LLM en la nube. ✅
+- **Mejora 2 — Robustez:** reintentos de red, retención configurable de sesiones (por
+  defecto se conserva todo) y tests de decisión y workers. ✅
+- **Mejora 3 — Comprensión del curso:** recuperación BM25 del material largo,
+  clasificador proactivo con LLM y OCR de diapositivas en pantalla. ✅
+- **Mejora 4 — Arquitectura:** búsqueda BM25 en el historial de clases (backend) y
+  ventana principal dividida en paneles. ✅
+
+**v1.1.0 — ronda de calidad:**
+
+- Respuestas completas: sin razonamiento en las tareas en vivo (DeepSeek V4 gastaba los
+  tokens pensando), continuación de respuestas cortadas y aviso si una se corta.
+- Material del curso: modo *Priorizar mis documentos* (material completo al LLM, con
+  citas; mapa + BM25 si no cabe); PowerPoint, Excel, CSV e imágenes; `.doc/.ppt/.xls`
+  vía Office; OCR de PDF escaneados y de diapositivas que son imagen; tablas de Word.
+- Lectura de documentos endurecida: se rechazan zip bombs y archivos de Office
+  disfrazados; sin macros, vínculos ni contenido externo.
+- Detección: filtro de muletillas y logística, preguntas a mitad de enunciado y cola de
+  candidatos; *Rescate* y *Focus* no repiten lo ya dicho.
+- Transcripción: detecta la GPU y usa `large-v3-turbo` (cae a CPU con aviso); eco del
+  profesor en el micrófono decidido por texto; sigue al dispositivo de audio
+  predeterminado de Windows.
+- Proveedor de respaldo: si el LLM principal cae (503, timeouts), responde el de visión.
+- Interfaz: chat que se adapta al redimensionar, desplegable de cursos y resumen diferido.
+
+Pendiente/ideas: interfaz para la búsqueda en el historial de clases.
 
 ## Requisitos
 
 - Windows 11, Python 3.12 (recomendado vía `uv`).
 - GPU NVIDIA opcional (acelera la transcripción local).
+- Microsoft Office opcional: solo para leer los formatos antiguos `.doc/.ppt/.xls`.
 
 ## Instalación (usuarios)
 
@@ -98,10 +129,15 @@ class_assistant/          el paquete de la app
   updater.py              actualización automática vía GitHub Releases
   settings.py             persistencia en %APPDATA% (claves API cifradas con DPAPI)
   audio_capture.py, vad.py, transcriber.py            pipeline de audio → texto
-  llm_client.py, assistant.py                          acceso a LLMs (sin SDKs)
+  transcript_buffer.py, transcript_filter.py          ventana de contexto y limpieza
+  detector.py, decision.py                             cuándo intervenir (proactivo, eco)
+  llm_client.py, assistant.py                          acceso a LLMs (sin SDKs) y respaldo
   session_store.py, course_context.py                  sesiones y material del curso
+  retrieval.py                                         búsqueda BM25 (material e historial)
+  ocr.py, office_convert.py, slide_utils.py            OCR y conversión de Office
   ui/                     interfaz PyQt5
     overlay.py            ventana flotante principal
+    panels/               barra de control, transcripción, chat y marco
     dialogs.py            curso, sesiones, resumen
     settings_dialog.py    configuración
     widgets.py, theme.py, icons.py
@@ -160,6 +196,10 @@ Ejemplos por proveedor:
 - **Gemini** — `"llm_provider": "gemini"`, una variante *flash* para rápido y *pro* para a fondo.
 - **OpenRouter (una clave para los tres)** — `"llm_provider": "openai"`,
   `"llm_base_url": "https://openrouter.ai/api/v1"`, y el modelo en formato `proveedor/modelo`.
+
+El **proveedor de visión** (en Configuración, por defecto Gemini) explica las capturas
+cuando el modelo principal no admite imágenes y hace de **respaldo**: si el proveedor
+principal cae a mitad de clase, las respuestas siguen llegando por él.
 
 Tu clave nunca sale de tu máquina salvo hacia el proveedor que elijas. El audio, con STT
 local, no sale nunca.
